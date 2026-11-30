@@ -1,18 +1,18 @@
 {
-  "published_at": "2026-11-25T11:19+08:00",
+  "published_at": "2026-11-30T14:02+08:00",
   "channel": "public",
-  "release": "v2.9.1",
+  "release": "v2.9.2",
   "client": {
-    "version": "2.9.1",
-    "code": 2090100,
-    "url": "https://github.com/dogmicats/Amane-Harmony/releases/download/v2.9.1/Amane-2.9.1-unsigned.hap",
-    "size": 48871998,
-    "sha256": "32766949e7db5b0e664224d16312f0e96c4746a2ce6352b66913e08862629447",
-    "notes": "2.9.1：修复应用内小窗挡住页面点击，展开小窗回桌面可用系统画中画接着播放"
+    "version": "2.9.2",
+    "code": 2090200,
+    "url": "https://github.com/dogmicats/Amane-Harmony/releases/download/v2.9.2/Amane-2.9.2-unsigned.hap",
+    "size": 49474142,
+    "sha256": "3022f0572099b2ee328aea3f14a6800fc34652ce82469b760b883431932493bb",
+    "notes": "2.9.2：待下载与发现页可左右滑卡选片，手动搜字幕显示候选评分、片库已有字幕可直接选，修复更新红点与按钮字色"
   },
   "server": {
-    "version": "2.9.1",
-    "notes": "服务端代码版本 2.9.1；升级步骤见 App 内「怎么升级服务端」",
+    "version": "2.9.2",
+    "notes": "服务端代码版本 2.9.2；升级步骤见 App 内「怎么升级服务端」",
     "howto": "在跑服务的那台机器上操作（不是手机上）：\n1. 备份：cp -r data data.bak-$(date +%Y%m%d)\n2. 到仓库目录：git pull\n3. 重建：docker compose -f deploy/compose.example.yml up -d --build\n   （当初把 compose 改成 image: 的，先把 tag 改成新版本号，再 docker compose pull && up -d）\n4. 回本页点「重新检查」，服务端那行会变成新版本号\n想退回上一版：把 data.bak-<日期> 换回 data，再做一次第 3 步"
   }
 }
