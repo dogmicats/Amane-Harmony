@@ -245,6 +245,8 @@ export interface DetailParams {
   position?: number;
   fileKey?: string;
   fileName?: string;
+  /** 从待下载标签 / 快选页进来：点完「要 / 不要」自动切下一部而不是退回列表（仅 self）。 */
+  pendingFlow?: boolean;
 }
 
 /** amane 的「评价」：网友推荐 / 官方评价摘录。 */

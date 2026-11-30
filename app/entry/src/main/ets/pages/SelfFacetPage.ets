@@ -472,9 +472,9 @@ struct SelfFacetPage {
           ForEach([['tag', '标签'], ['series', '系列']], (pair: string[]) => {
             Text(pair[1])
               .fontSize(12)
-              .fontColor(this.ck === pair[0] ? Theme.BG : Theme.TEXT)
+              .fontColor(this.ck === pair[0] ? Theme.ACCENT_INK : Theme.TEXT)
               .backgroundColor(this.ck === pair[0] ? Theme.accentAlpha(0.20) : Theme.CARD_HI)
-            .border({ width: this.ck === pair[0] ? 0.75 : 0.5, color: this.ck === pair[0] ? Theme.inkAlpha(0.50) : '#16FFFFFF' })
+              .border({ width: this.ck === pair[0] ? 0.75 : 0.5, color: this.ck === pair[0] ? Theme.inkAlpha(0.50) : '#16FFFFFF' })
               .borderRadius(14)
               .padding({ left: 16, right: 16, top: 7, bottom: 7 })
               .onClick(() => {
@@ -512,6 +512,12 @@ struct SelfFacetPage {
           Button('新建')
             .height(34)
             .fontSize(13)
+            .fontWeight(FontWeight.Medium)
+            .fontColor(Theme.ON_ACCENT)
+            .backgroundColor(Color.Transparent)
+            .linearGradient(Theme.ctaGradient())
+            .border({ width: 0.75, color: '#38FFFFFF' })
+            .borderRadius(17)
             .enabled(!this.busy)
             .onClick(() => {
               this.doCreate();

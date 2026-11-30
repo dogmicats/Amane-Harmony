@@ -14,6 +14,7 @@ import { BottomSheet, ChipGroup, ListToolbar, SortSheet } from '../view/ListShee
 import { collectionChipOptions } from '../ext/collections/CollectionTypes';
 import { BuildConfig } from '../common/BuildConfig';
 import { removeWatchLater } from '../ext/watchlater/WatchLaterApi';
+import { SwipeSession } from '../common/SwipeSession';
 import { GlassBack, PageTitle } from '../view/GlassKit';
 import { SettingsAmbientGlow } from '../view/SettingsKit';
 
@@ -132,6 +133,19 @@ struct WatchLaterPage {
     router.pushUrl({ url: 'pages/DetailPage', params: p });
   }
 
+  private openSwipe(): void {
+    if (this.items.length === 0) {
+      return;
+    }
+    SwipeSession.setMediaLaunch({
+      mode: 'watch_later_clean',
+      title: '稍后再看',
+      items: this.items.slice(),
+      total: this.total
+    });
+    router.pushUrl({ url: 'pages/MediaSwipePage' });
+  }
+
   @Builder
   TitleBar() {
     Column() {
@@ -144,6 +158,26 @@ struct WatchLaterPage {
         })
         PageTitle({ text: '稍后再看', fs: 18 })
         Blank()
+        if (this.items.length > 0) {
+          Row({ space: 4 }) {
+            SymbolGlyph($r('sys.symbol.rectangle_stack'))
+              .fontSize(13)
+              .fontColor([Theme.ON_ACCENT])
+            Text('快选')
+              .fontSize(12)
+              .fontWeight(FontWeight.Medium)
+              .fontColor(Theme.ON_ACCENT)
+          }
+          .alignItems(VerticalAlign.Center)
+          .padding({ left: 11, right: 12, top: 6, bottom: 6 })
+          .backgroundColor(Color.Transparent)
+          .linearGradient(Theme.ctaGradient())
+          .border({ width: 0.75, color: '#38FFFFFF' })
+          .borderRadius(16)
+          .onClick(() => {
+            this.openSwipe();
+          })
+        }
       }
       .height(46)
       .alignItems(VerticalAlign.Center)

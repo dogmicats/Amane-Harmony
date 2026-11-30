@@ -25,6 +25,7 @@ from __future__ import annotations
 import base64
 import difflib
 import hashlib
+import hmac
 import http.cookiejar
 import io
 import json
@@ -464,6 +465,10 @@ class SubtitleStore:
                 "ON CONFLICT(item_id) DO UPDATE SET subtitle_id=excluded.subtitle_id, "
                 "updated_at=excluded.updated_at", (item_id, sid, _now()))
 
+    def clear_choice(self, item_id: int) -> None:
+        with self.A.user_db() as conn:
+            conn.execute("DELETE FROM subtitle_choice WHERE item_id = ?", (item_id,))
+
     # -- 同目录扫描 ------------------------------------------------------ #
 
     def local_candidates(self, item_id: int) -> tuple[list[dict], str]:
@@ -558,36 +563,80 @@ class SubtitleStore:
                 for r in rows]
 
     def load_local(self, item_id: int, name: str) -> dict:
-        """把同目录字幕读进缓存，返回统一的 subtitle_id。"""
+        """把同目录字幕（或已存进片库的 owned 字幕）读进缓存，返回统一的 subtitle_id。"""
+        base_name = os.path.basename((name or "").strip())
         candidates, hint = self.local_candidates(item_id)
         for cand in candidates:
-            if cand["name"] == name:
+            if cand["name"] == base_name:
                 with open(cand["path"], "rb") as fh:
                     raw = fh.read()
-                item = self.put(name, raw, "local")
+                item = self.put(base_name, raw, "local")
                 self.link(item_id, item["id"])
                 return item
+        # 兜底：已登记在 subtitle_owned 且仍存在于视频目录内的字幕（即使视频改名导致
+        # local_candidates 的前缀口径未命中），同样允许加载选用。
+        if base_name and self.is_owned(item_id, base_name):
+            targets, _ = _video_targets(item_id)
+            for folder, _stem in targets:
+                cand = os.path.join(folder, base_name)
+                if os.path.dirname(os.path.abspath(cand)) != os.path.abspath(folder):
+                    continue
+                if os.path.isfile(cand):
+                    with open(cand, "rb") as fh:
+                        raw = fh.read()
+                    item = self.put(base_name, raw, "local")
+                    self.link(item_id, item["id"])
+                    return item
         raise ValueError(hint or "字幕不存在或不属于该视频")
+
+
+def _owned_version_sids(item_id: int) -> dict[str, list[str]]:
+    """查询该片已存片库字幕曾写入缓存的 subtitle_id（按最新优先）。"""
+    out: dict[str, list[str]] = {}
+    if item_id <= 0:
+        return out
+    try:
+        with A.user_db() as conn:
+            rows = conn.execute(
+                "SELECT filename, sid FROM subtitle_version "
+                "WHERE item_id = ? AND action = 'added' AND sid != '' "
+                "ORDER BY id DESC", (item_id,)).fetchall()
+        for fn, sid in rows:
+            if fn and sid:
+                bucket = out.setdefault(str(fn), [])
+                if str(sid) not in bucket:
+                    bucket.append(str(sid))
+    except sqlite3.Error:
+        pass
+    return out
 
 
 # --------------------------------------------------------------------- 路由
 def subtitles_list(handler, query, *_):
     fid = int((query.get("item_id") or ["0"])[0])
     local: list[dict] = []
+    cached: list[dict] = STORE.list_for_item(fid) if fid else []
     hint = "缺少 item_id"
     if fid:
         local, hint = STORE.local_candidates(fid)
-        # 同一份字幕只显示一次（重复显示修复）：在线字幕下载后按
-        # `<视频stem>.<lang>.srt` 写回媒体目录，恰好命中 local_candidates 的
-        # 「同名 + .后缀」口径，于是同一份同时出现在 同目录(local) / 已缓存(cached,
-        # source=online) / 已存进片库(owned) 三处。subtitle_owned 只登记本扩展自己写的，
-        # 用户自己放的同名字幕永远不在表里 —— 按文件名剔除这些，既去重又不误伤。
+        # 同一份字幕只显示一次（重复显示修复）：仅当某条 owned 字幕已经在 cached 中有对应条目
+        # （同名或版本记录 sid 命中 cached）时才从 local 剔除；若缓存为空或该条未入缓存，
+        # 保留在 local 中确保播放页字幕面板也能选中。
         owned_names = {r["filename"] for r in STORE.owned_list(fid)}
-        if owned_names:
-            local = [x for x in local if x.get("name") not in owned_names]
+        if owned_names and cached:
+            cached_ids = {str(c.get("id") or "") for c in cached}
+            cached_names = {str(c.get("name") or "").strip().lower() for c in cached}
+            ver_sids = _owned_version_sids(fid)
+            represented = {
+                fn for fn in owned_names
+                if fn.strip().lower() in cached_names
+                or any(s in cached_ids for s in ver_sids.get(fn, []))
+            }
+            if represented:
+                local = [x for x in local if x.get("name") not in represented]
     for item in local:
         item.pop("path", None)  # 绝不把服务器本地路径发给客户端
-    handler._json({"local": local, "cached": STORE.list_for_item(fid),
+    handler._json({"local": local, "cached": cached,
                    "choice": STORE.choice(fid) if fid else None,
                    "providers": [], "hint": hint})
 
@@ -678,7 +727,14 @@ def choice_put(handler, query, *_):
     body = handler._body()
     fid = int(body.get("item_id") or 0)
     sid = str(body.get("subtitle_id") or "")
-    if not fid or not STORE.describe(sid):
+    if not fid:
+        handler._error(400, "item_id 无效")
+        return
+    if not sid:
+        STORE.clear_choice(fid)
+        handler._json({"ok": True})
+        return
+    if not STORE.describe(sid):
         handler._error(400, "item_id / subtitle_id 无效")
         return
     STORE.set_choice(fid, sid)
@@ -707,6 +763,7 @@ SEARCH_UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
              "(KHTML, like Gecko) Chrome/124.0 Safari/537.36")
 SEARCH_TIMEOUT = 8.0
 SEARCH_MAX_BYTES = 512 * 1024
+_SCORE_REF_KEY = os.urandom(32)
 
 # 出口代理：javzimu / 字幕猫 会按出口 IP 与 TLS 指纹拦截，NAS 直连是 403 / TLS EOF，
 # 家宽却能过。给一个「换个出口」的开关，配置成家里那条线路的 HTTP 代理即可。
@@ -815,8 +872,14 @@ def _warm_site(provider: str) -> None:
         pass
 
 
+def _score_ref_signature(provider: str, payload: str) -> str:
+    message = f"{provider}\0{payload}".encode("utf-8")
+    return hmac.new(_SCORE_REF_KEY, message, hashlib.sha256).hexdigest()
+
+
 def _item(provider: str, name: str, lang: str, ext: str, ref: dict, note: str = "") -> dict:
-    """统一条目。`ref` 是「下一步怎么下载」的最小信息，原样回给客户端再由 save 用。"""
+    """生成客户端原样传回的引用，供保存及验证评分候选来源使用。"""
+    payload = base64.urlsafe_b64encode(json.dumps(ref, ensure_ascii=False).encode("utf-8")).decode("ascii")
     return {
         "provider": provider,
         "name": name,
@@ -824,8 +887,7 @@ def _item(provider: str, name: str, lang: str, ext: str, ref: dict, note: str = 
         "ext": ext.lstrip(".") or "srt",
         "note": note,
         "rank": _lang_rank(lang),
-        "ref": base64.urlsafe_b64encode(
-            json.dumps(ref, ensure_ascii=False).encode("utf-8")).decode("ascii"),
+        "ref": f"{payload}.{_score_ref_signature(provider, payload)}",
     }
 
 
@@ -956,13 +1018,19 @@ if os.environ.get("SUBTITLE_ZIMUCAT", "").strip() in ("1", "true", "on"):
 
 
 def subtitles_search(handler, query, *_):
-    """并发查三个源，合并去重后按语言偏好排序。任一源失败不影响其它源。"""
+    """并发查三个源，合并去重后附带元数据匹配分并排序。任一源失败不影响其它源。"""
     q = (query.get("q") or [""])[0].strip()
     item_id = int((query.get("item_id") or ["0"])[0])
-    if not q and item_id:
+    film_number = ""
+    film_title = ""
+    if item_id:
         with A.amane_db() as conn:
-            row = conn.execute("SELECT number FROM metadata WHERE id = ?", (item_id,)).fetchone()
-        q = (row[0] if row and row[0] else "").strip()
+            row = conn.execute("SELECT number, title FROM metadata WHERE id = ?", (item_id,)).fetchone()
+        if row:
+            film_number = str(row[0] or "").strip()
+            film_title = str(row[1] or "").strip()
+    if not q:
+        q = film_number
     if not q:
         handler._error(400, "缺少 q（或 item_id 对应的条目没有番号）")
         return
@@ -995,13 +1063,101 @@ def subtitles_search(handler, query, *_):
     for item in results:
         key = (item["provider"], item["name"].lower())
         seen.setdefault(key, item)
-    merged = sorted(seen.values(), key=lambda x: (x["rank"], x["provider"], len(x["name"])))
-    # 每条在线结果带上「落盘会用哪个语言后缀」：客户端靠 (provider, lang_tag)
-    # 把已下载的那份和这条结果对上号，不再显示两遍（2.5.9.1）
+    merged = list(seen.values())
+    # 每条在线结果带上「落盘会用哪个语言后缀」与「元数据匹配预估分」（0ms，不联网），
+    # 客户端先秒出列表，随后可异步调 /subtitles/score 升级为含正文的完整综合分。
+    score_num = film_number or q
     for item in merged:
         item["lang_tag"] = _lang_tag(str(item.get("lang") or ""), str(item.get("name") or ""))
+        m_score, m_reasons = _match_confidence(score_num, film_title, item)
+        item["score"] = m_score
+        item["meta"] = m_score
+        item["score_kind"] = "meta"
+        item["reasons"] = m_reasons
+    merged.sort(key=lambda x: (-int(x.get("score") or 0), x["rank"], x["provider"], len(x["name"])))
     handler._json({"q": q, "items": merged, "total": len(merged), "errors": errors,
                    "providers": [p["id"] for p in PROVIDERS]})
+
+
+def subtitles_score(handler, query, *_):
+    """手动搜索候选的完整正文质量打分（元数据×0.4 + 内容×0.6，与自动补同一套引擎）。
+
+    客户端搜到列表后异步调用，不阻塞列表首出；最多并发评前 8 条，单条失败静默跳过，
+    保留前端已展示的元数据预估分。
+    """
+    from concurrent.futures import ThreadPoolExecutor
+
+    body = handler._body()
+    try:
+        item_id = int(body.get("item_id") or 0)
+    except (TypeError, ValueError):
+        handler._error(422, "item_id 必须是整数")
+        return
+    raw_items = body.get("items") or []
+    if not isinstance(raw_items, list) or not raw_items:
+        handler._json({"ok": True, "scores": {}})
+        return
+
+    number = ""
+    title = ""
+    film_sec = 0.0
+    if item_id > 0:
+        with A.amane_db() as conn:
+            row = conn.execute(
+                "SELECT number, title, runtime FROM metadata WHERE id = ?", (item_id,)).fetchone()
+        if row:
+            number = str(row[0] or "").strip()
+            title = str(row[1] or "").strip()
+            if row[2]:
+                try:
+                    film_sec = float(row[2]) * 60.0
+                except (TypeError, ValueError):
+                    film_sec = 0.0
+
+    cands = [c for c in raw_items[:8] if isinstance(c, dict) and c.get("ref")]
+
+    def eval_one(cand: dict) -> tuple[str, dict | None]:
+        ref_str = str(cand.get("ref") or "")
+        provider = str(cand.get("provider") or "")
+        name = str(cand.get("name") or "subtitle.srt")
+        try:
+            ref = _ref_payload(ref_str, score_provider=provider)
+            link = ref.get("url") or ""
+            referer = SITE_REFERER.get(provider) or ""
+            if not link and ref.get("detail"):
+                link = _zimucat_pick(str(ref["detail"]))
+                referer = str(ref["detail"])
+            if not link:
+                return ref_str, None
+            _warm_site(provider)
+            raw = _fetch(str(link), timeout=min(FETCH_TIMEOUT, 12), referer=referer)
+            if len(raw) > MAX_SUB_BYTES:
+                return ref_str, None
+            raw, real_name = _unwrap_archive(raw, name)
+            ext = _safe_ext(real_name) or _safe_ext(str(link)) or ".srt"
+            text, _encoding = _decode_with(raw)
+            if not text.strip():
+                return ref_str, None
+            combined, meta, content, reasons, detail = _combined_score(
+                number, title, cand, text, ext, film_sec)
+            return ref_str, {
+                "score": combined,
+                "meta": meta,
+                "content": content,
+                "score_kind": "full",
+                "reasons": reasons,
+                "detail": detail,
+            }
+        except Exception:  # noqa: BLE001 - 单条拉取/解析失败不影响其它候选
+            return ref_str, None
+
+    scores: dict[str, dict] = {}
+    with ThreadPoolExecutor(max_workers=3) as pool:
+        for ref_str, res in pool.map(eval_one, cands):
+            if res is not None:
+                scores[ref_str] = res
+
+    handler._json({"ok": True, "scores": scores})
 
 
 _STATS_CACHE: dict = {}
@@ -1050,8 +1206,9 @@ def _stats_of_file(path: str) -> dict:
         text, enc = _decode_with(raw)
         out = _cue_stats(text, _safe_ext(path) or ".srt")
         out["encoding"] = enc
+        out["file_sid"] = hashlib.sha256(raw).hexdigest()[:24]
     except (OSError, ValueError):
-        out = {"cues": 0, "sample": "", "encoding": ""}
+        out = {"cues": 0, "sample": "", "encoding": "", "file_sid": ""}
     if len(_STATS_CACHE) > 400:
         _STATS_CACHE.clear()
     _STATS_CACHE[key] = out
@@ -1125,9 +1282,17 @@ def _zimucat_pick(detail: str) -> str:
     return links[0]
 
 
-def _ref_payload(token: str) -> dict:
+def _ref_payload(token: str, *, score_provider: str | None = None) -> dict:
+    # 评分只处理本进程从来源站搜索到的候选。保存仍可读重启前或旧服务端发出的引用。
+    payload, separator, signature = token.partition(".")
+    if score_provider is not None and (
+        not separator or not hmac.compare_digest(
+            signature.encode("utf-8"), _score_ref_signature(score_provider, payload).encode("ascii")
+        )
+    ):
+        raise ValueError("评分引用无效，请重新搜索字幕")
     try:
-        return json.loads(base64.urlsafe_b64decode(token.encode("ascii")).decode("utf-8"))
+        return json.loads(base64.urlsafe_b64decode(payload.encode("ascii")).decode("utf-8"))
     except Exception as exc:  # noqa: BLE001
         raise ValueError(f"非法的 ref：{exc}") from exc
 
@@ -1257,13 +1422,17 @@ def subtitles_save(handler, query, *_):
 
 
 def subtitles_owned(handler, query, *_):
-    """已下载到库里的（只列旁挂自己写的），带存在性，供「删除不合适的字幕」。"""
+    """已下载到库里的（只列旁挂自己写的），带存在性与缓存 sid，供选用与删除。"""
     item_id = int((query.get("item_id") or ["0"])[0])
     if not item_id:
         handler._error(422, "item_id 必填")
         return
     rows = STORE.owned_list(item_id)
     targets, reason = _video_targets(item_id)
+    idx = STORE._index()
+    ver_map = _owned_version_sids(item_id)
+    ch = STORE.choice(item_id)
+    chosen_sid = str(ch.get("subtitle_id") or "") if ch else ""
     for row in rows:
         found = ""
         for folder, _ in targets:
@@ -1277,10 +1446,19 @@ def subtitles_owned(handler, query, *_):
         base = row["filename"]
         parts = base.split(".")
         row["lang"] = parts[-2] if len(parts) >= 3 else ""
-        stats = _stats_of_file(found) if found else {"cues": 0, "sample": "", "encoding": ""}
+        stats = _stats_of_file(found) if found else {"cues": 0, "sample": "", "encoding": "", "file_sid": ""}
         row["cues"] = stats["cues"]
         row["sample"] = stats["sample"]
         row["encoding"] = stats.get("encoding", "")
+        sids: list[str] = []
+        file_sid = str(stats.get("file_sid") or "")
+        if file_sid and file_sid in idx:
+            sids.append(file_sid)
+        for vs in ver_map.get(row["filename"], []):
+            if vs in idx and vs not in sids:
+                sids.append(vs)
+        row["subtitle_ids"] = sids
+        row["subtitle_id"] = chosen_sid if chosen_sid in sids else (sids[0] if sids else "")
     handler._json({"item_id": item_id, "items": rows, "dirs": len(targets), "hint": reason})
 
 
@@ -2723,6 +2901,7 @@ def subtitles_javzimu_status(handler, query, *_):
 
 ROUTES = [
     ("GET", r"/api/user/subtitles/search", subtitles_search),
+    ("POST", r"/api/user/subtitles/score", subtitles_score),
     ("GET", r"/api/user/subtitles/captcha", subtitles_captcha_challenge),
     ("POST", r"/api/user/subtitles/captcha", subtitles_captcha_verify),
     ("GET", r"/api/user/subtitles/javzimu/status", subtitles_javzimu_status),

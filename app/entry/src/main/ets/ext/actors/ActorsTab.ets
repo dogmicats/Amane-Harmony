@@ -4,6 +4,7 @@ import { httpGet } from '../../common/Http';
 import { Store } from '../../common/Store';
 import { Theme } from '../../common/Theme';
 import { NavBarWatch } from '../../common/NavBarWatch';
+import { SwipeSession } from '../../common/SwipeSession';
 import { Personalize } from '../../common/Personalize';
 import { ChipOption, SortOption } from '../../common/BrowseOptions';
 import { ActorItem, ActorList, ActorParams, safeActorList } from './ActorTypes';
@@ -296,6 +297,23 @@ export struct ActorsTab {
     return `${Store.I.user}/api/user/actors?${parts.join('&')}`;
   }
 
+  private buildUrlTemplate(): string {
+    return this.buildUrl(0).replace('offset=0', 'offset={offset}');
+  }
+
+  private openActorSwipe(): void {
+    if (this.items.length === 0) {
+      return;
+    }
+    SwipeSession.setActorLaunch({
+      title: this.keyword.length > 0 ? `演员 · ${this.keyword}` : '发现演员',
+      items: this.items.slice(),
+      total: this.total,
+      pageUrlTemplate: this.buildUrlTemplate()
+    });
+    router.pushUrl({ url: 'pages/ActorSwipePage' });
+  }
+
   private reload(): void {
     // 条件/筛选真的变了才走这里：缓存一并作废（否则重建时又铺回旧条件的结果）
     ACT_CACHE = [];
@@ -544,6 +562,19 @@ export struct ActorsTab {
           this.showFilter = true;
         }
       })
+      if (this.items.length > 0) {
+        GlassCapsule({
+          label: '快选',
+          fs: 12,
+          padH: 9,
+          padV: 8,
+          radius: 12,
+          mat: true,
+          onTap: () => {
+            this.openActorSwipe();
+          }
+        })
+      }
     }
     .width('100%')
     .height(46)

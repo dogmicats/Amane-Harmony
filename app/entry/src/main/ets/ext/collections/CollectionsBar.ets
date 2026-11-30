@@ -489,7 +489,8 @@ export struct CollectionsBar {
       Row({ space: 7 }) {
         Text('清单')
           .fontSize(10)
-          .fontColor(this.current.length > 0 ? '#E8FFFFFF' : Theme.TEXT_FAINT)
+          .fontColor(this.current.length > 0 ? Theme.ON_ACCENT : Theme.TEXT_FAINT)
+          .opacity(this.current.length > 0 ? 0.85 : 1)
         Text(this.currentLabel())
           .fontSize(13)
           .fontWeight(FontWeight.Medium)
@@ -499,7 +500,8 @@ export struct CollectionsBar {
           .constraintSize({ maxWidth: 150 })
         Text('▾')
           .fontSize(9)
-          .fontColor(this.current.length > 0 ? '#CCFFFFFF' : Theme.TEXT_FAINT)
+          .fontColor(this.current.length > 0 ? Theme.ON_ACCENT : Theme.TEXT_FAINT)
+          .opacity(this.current.length > 0 ? 0.8 : 1)
       }
       .padding({ left: 14, right: 12, top: 8, bottom: 8 })
       .backgroundColor(this.current.length > 0 ? Theme.ACCENT : Theme.CARD)

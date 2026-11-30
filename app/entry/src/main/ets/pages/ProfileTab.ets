@@ -179,16 +179,29 @@ export struct ProfileTab {
     })
   }
 
-  /** 分组黑曜石卡内的单行菜单。 */
+  /** 分组黑曜石卡内的单行菜单。showUpdateDot 只传常量 true/false，红点状态在内部直读 this.dot* 保证响应。 */
   @Builder
-  GroupRow(icon: Resource, title: string, desc: string, badge: string, action: () => void) {
+  GroupRow(icon: Resource, title: string, desc: string, badge: string, action: () => void, showUpdateDot: boolean = false) {
     Row({ space: 12 }) {
       SettingsIconTile({ icon: icon, tileSize: 36, iconSize: 17 })
       Column({ space: 2 }) {
-        Text(title)
-          .fontSize(14.5)
-          .fontWeight(FontWeight.Medium)
-          .fontColor(Theme.TEXT)
+        Row({ space: 6 }) {
+          Text(title)
+            .fontSize(14.5)
+            .fontWeight(FontWeight.Medium)
+            .fontColor(Theme.TEXT)
+          if (showUpdateDot && (this.dotClient || this.dotServer)) {
+            Row({ space: 3 }) {
+              if (this.dotClient) {
+                this.Dot(7, '#FF453A')
+              }
+              if (this.dotServer) {
+                this.Dot(6.5, '#FF9F0A')
+              }
+            }
+          }
+        }
+        .alignItems(VerticalAlign.Center)
         Text(desc)
           .fontSize(11)
           .fontColor(Theme.TEXT_FAINT)
@@ -198,7 +211,17 @@ export struct ProfileTab {
       .alignItems(HorizontalAlign.Start)
       .layoutWeight(1)
 
-      if (badge.length > 0) {
+      if (showUpdateDot && (this.dotClient || this.dotServer)) {
+        Text('有新版本')
+          .fontSize(10.5)
+          .fontWeight(FontWeight.Medium)
+          .fontColor(Theme.ACCENT_INK)
+          .padding({ left: 8, right: 8, top: 2.5, bottom: 2.5 })
+          .backgroundColor(Theme.accentAlpha(0.18))
+          .border({ width: 0.5, color: Theme.inkAlpha(0.42) })
+          .borderRadius(Theme.R_PILL)
+          .margin({ right: 2 })
+      } else if (badge.length > 0) {
         Text(badge)
           .fontSize(11)
           .fontWeight(FontWeight.Medium)
@@ -221,6 +244,7 @@ export struct ProfileTab {
       .height(size)
       .borderRadius(size / 2)
       .backgroundColor(color)
+      .shadow({ radius: 6, color: color, offsetX: 0, offsetY: 0 })
   }
 
   /** 「我的」右上角的更新入口：仅检测到更新时出现。 */
@@ -351,7 +375,7 @@ export struct ProfileTab {
               SettingsRowDivider()
               this.GroupRow($r('sys.symbol.info_circle'), '关于', '版本、检查更新与日志', '', () => {
                 router.pushUrl({ url: 'pages/AboutHubPage' });
-              })
+              }, true)
             }
             .width('100%')
             .backgroundColor(Theme.CARD)

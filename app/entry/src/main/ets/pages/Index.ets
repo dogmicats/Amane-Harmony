@@ -19,6 +19,7 @@ import { FacetsTab } from '../ext/facets/FacetsTab';
 import { ShortsView, prefetchShorts } from '../view/ShortsView';
 import { GlowOrb, ParticleField, setFxLow } from '../view/Fx';
 import { Motion, HOME_BOOT_CACHE_KEY } from '../common/Motion';
+import { SwipeSession } from '../common/SwipeSession';
 import { cacheReadStale } from '../common/PageCache';
 
 @Entry
@@ -86,6 +87,9 @@ struct Index {
   @StorageProp('nav_bar_hidden') navHidden: boolean = false;
   /** 底部手势条避让高度（vp）：响应 readInsets() 异步写入，首帧与切页底栏高度完全一致。 */
   @StorageProp('amaneNavInset') navInset: number = 0;
+  /** 启动静默检查更新结果：有更新时在底栏「我的」图标右上角点亮提示点。 */
+  @StorageProp('update_dot_client') dotClient: boolean = false;
+  @StorageProp('update_dot_server') dotServer: boolean = false;
   /** 正在播「收回」补间：这段时间里叠层要保持挂载，否则动画没地方跑。 */
   @State minusClosing: boolean = false;
   /** 最近一次「吸附打开」的时间：跟着那一下 Up 别把它判成收合（见 trackMinus ②）。 */
@@ -339,6 +343,10 @@ struct Index {
         Store.I.facetDirty = false;
         this.facetsRefresh++;
       }
+      if (SwipeSession.actorDirty) {
+        SwipeSession.actorDirty = false;
+        this.actorsRefresh++;
+      }
     }
   }
 
@@ -469,12 +477,26 @@ struct Index {
         }
 
         Column({ space: 2 }) {
-          Image(icon)
-            .width(20)
-            .height(20)
-            .objectFit(ImageFit.Contain)
-            // 暗底玻璃用高明度 ACCENT_INK，避免高饱和荧光图标刺眼发毛
-            .fillColor(this.currentTab === index ? Theme.ACCENT_INK : Theme.TAB_IDLE)
+          Stack({ alignContent: Alignment.TopEnd }) {
+            Image(icon)
+              .width(20)
+              .height(20)
+              .objectFit(ImageFit.Contain)
+              // 暗底玻璃用高明度 ACCENT_INK，避免高饱和荧光图标刺眼发毛
+              .fillColor(this.currentTab === index ? Theme.ACCENT_INK : Theme.TAB_IDLE)
+            if (index === this.profileIndex && (this.dotClient || this.dotServer)) {
+              Row()
+                .width(6.5)
+                .height(6.5)
+                .borderRadius(3.25)
+                .backgroundColor(this.dotClient ? '#FF453A' : '#FF9F0A')
+                .shadow({ radius: 6, color: this.dotClient ? '#AAFF453A' : '#AAFF9F0A', offsetX: 0, offsetY: 0 })
+                .offset({ x: 4, y: -2 })
+                .hitTestBehavior(HitTestMode.None)
+            }
+          }
+          .width(20)
+          .height(20)
           Text(label)
             .fontSize(10)
             .fontWeight(this.currentTab === index ? FontWeight.Medium : FontWeight.Regular)

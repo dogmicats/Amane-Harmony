@@ -987,11 +987,11 @@ struct ActorDetailPage {
                   })
                 Text('筛选 ›')
                   .fontSize(11)
-                  .fontColor(Theme.ACCENT)
+                  .fontColor(Theme.ACCENT_INK)
                   .padding({ left: 11, right: 11, top: 5, bottom: 5 })
                   .backgroundBlurStyle(BlurStyle.COMPONENT_THICK)
-                  .backgroundColor(Theme.accentAlpha(0.30))
-                  .border({ width: 1, color: Theme.accentAlpha(0.55) })
+                  .backgroundColor(Theme.accentAlpha(0.22))
+                  .border({ width: 0.75, color: Theme.inkAlpha(0.50) })
                   .borderRadius(11)
                   .onClick(() => {
                     const p: ActorParams = { id: this.actorId, name: this.data.name };
@@ -1174,11 +1174,11 @@ struct ActorDetailPage {
                 })
               Text(this.addingPhoto ? '保存中…' : '保存直链')
                 .fontSize(12)
-                .fontColor(Theme.ACCENT)
+                .fontColor(Theme.ACCENT_INK)
                 .padding({ left: 18, right: 18, top: 7, bottom: 7 })
                 .backgroundBlurStyle(BlurStyle.COMPONENT_THICK)
-                .backgroundColor(Theme.accentAlpha(0.30))
-                .border({ width: 1, color: Theme.accentAlpha(0.55) })
+                .backgroundColor(Theme.accentAlpha(0.22))
+                .border({ width: 0.75, color: Theme.inkAlpha(0.50) })
                 .borderRadius(16)
                 .onClick(() => {
                   this.addPhoto();

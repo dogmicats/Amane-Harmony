@@ -2,7 +2,7 @@ import { BusinessError } from '@kit.BasicServicesKit';
 import { webview } from '@kit.ArkWeb';
 import { Theme } from '../common/Theme';
 import {
-  LocalCandidate, OnlineSubtitle, OwnedSubtitle, SubtitleClient, SubtitleItem,
+  LocalCandidate, OnlineScoreEntry, OnlineSubtitle, OwnedSubtitle, SubtitleClient, SubtitleItem,
   dedupSubtitles, subSourceLabel
 } from '../common/Subtitles';
 
@@ -24,8 +24,10 @@ export struct SubtitleBlock {
   @State online: OnlineSubtitle[] = [];
   @State showSheet: boolean = false;
   @State busy: boolean = false;
+  @State scoring: boolean = false;
   @State hint: string = '';
   @State onlineShown: boolean = false;
+  private searchSeq: number = 0;
   /** JAV字幕 需要验证时才亮出来：图在应用内显示，输一次能用约 5 次搜索。 */
   @State needCaptcha: boolean = false;
   @State captchaId: string = '';
@@ -77,11 +79,78 @@ export struct SubtitleBlock {
         return this.cachedItems[i].name;
       }
     }
+    for (let i = 0; i < this.owned.length; i++) {
+      if (this.isOwnedChosen(this.owned[i])) {
+        return this.owned[i].filename;
+      }
+    }
     return '已选择';
   }
 
   private count(): number {
-    return this.local.length + this.cachedItems.length;
+    let n: number = this.local.length + this.cachedItems.length;
+    if (n === 0) {
+      for (let i = 0; i < this.owned.length; i++) {
+        if (this.owned[i].exists) {
+          n += 1;
+        }
+      }
+    }
+    return n;
+  }
+
+  private isOwnedChosen(item: OwnedSubtitle): boolean {
+    if (!item.exists || this.chosenId.length === 0) {
+      return false;
+    }
+    if (item.subtitle_id !== undefined && item.subtitle_id !== null && item.subtitle_id === this.chosenId) {
+      return true;
+    }
+    if (item.subtitle_ids !== undefined && item.subtitle_ids !== null) {
+      for (let i = 0; i < item.subtitle_ids.length; i++) {
+        if (item.subtitle_ids[i] === this.chosenId) {
+          return true;
+        }
+      }
+    }
+    const target: string = item.filename.trim().toLowerCase();
+    for (let i = 0; i < this.cachedItems.length; i++) {
+      if (this.cachedItems[i].id === this.chosenId &&
+        this.cachedItems[i].name.trim().toLowerCase() === target) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  private async pickOwned(item: OwnedSubtitle): Promise<void> {
+    if (!item.exists || this.busy) {
+      return;
+    }
+    const sid: string = item.subtitle_id !== undefined && item.subtitle_id !== null ? item.subtitle_id : '';
+    if (sid.length > 0) {
+      this.busy = true;
+      const before: string = this.chosenId;
+      try {
+        await SubtitleClient.remember(this.metaId, sid);
+        this.chosenId = sid;
+        this.hint = `已切换：${item.filename}`;
+        return;
+      } catch (_err) {
+        // 缓存里失效或旧服务端：自动回退到 loadLocal 重新读盘
+        this.chosenId = before;
+      } finally {
+        this.busy = false;
+      }
+    }
+    const target: string = item.filename.trim().toLowerCase();
+    for (let i = 0; i < this.cachedItems.length; i++) {
+      if (this.cachedItems[i].name.trim().toLowerCase() === target) {
+        await this.pick(this.cachedItems[i].id, item.filename);
+        return;
+      }
+    }
+    await this.pickLocal(item.filename);
   }
 
   private async reload(): Promise<void> {
@@ -153,7 +222,10 @@ export struct SubtitleBlock {
   }
 
   private async searchOnline(): Promise<void> {
+    this.searchSeq += 1;
+    const seq: number = this.searchSeq;
     this.busy = true;
+    this.scoring = false;
     this.onlineShown = true;
     this.hint = '';
     try {
@@ -176,12 +248,131 @@ export struct SubtitleBlock {
       if (this.needCaptcha && this.captchaImage.length === 0) {
         await this.loadCaptcha();
       }
+      if (this.online.length > 0) {
+        this.runContentScore(seq, this.online.slice());
+      }
     } catch (error) {
       const e = error as BusinessError;
       this.hint = `搜索失败：${e.message}`;
     } finally {
       this.busy = false;
     }
+  }
+
+  /** 异步把手动搜索结果升级为完整综合评分（元数据×0.4 + 正文×0.6），老服务端 404 时静默退回。 */
+  private async runContentScore(seq: number, batch: OnlineSubtitle[]): Promise<void> {
+    this.scoring = true;
+    try {
+      const map: Record<string, OnlineScoreEntry> = await SubtitleClient.score(this.metaId, batch);
+      if (seq !== this.searchSeq) {
+        return;
+      }
+      const upgraded: OnlineSubtitle[] = [];
+      for (let i = 0; i < this.online.length; i++) {
+        const cur: OnlineSubtitle = this.online[i];
+        const hit: OnlineScoreEntry | undefined = map[cur.ref];
+        if (hit !== undefined && hit !== null) {
+          const copy: OnlineSubtitle = {
+            provider: cur.provider,
+            name: cur.name,
+            lang: cur.lang,
+            ext: cur.ext,
+            note: cur.note,
+            rank: cur.rank,
+            ref: cur.ref,
+            lang_tag: cur.lang_tag,
+            score: hit.score,
+            meta: hit.meta,
+            content: hit.content,
+            score_kind: 'full',
+            reasons: hit.reasons,
+            detail: hit.detail
+          };
+          upgraded.push(copy);
+        } else {
+          upgraded.push(cur);
+        }
+      }
+      upgraded.sort((a: OnlineSubtitle, b: OnlineSubtitle) => {
+        const af: number = a.score_kind === 'full' ? 1 : 0;
+        const bf: number = b.score_kind === 'full' ? 1 : 0;
+        if (af !== bf) {
+          return bf - af;
+        }
+        const sa: number = a.score === undefined ? -1 : a.score;
+        const sb: number = b.score === undefined ? -1 : b.score;
+        return sb - sa;
+      });
+      this.online = upgraded;
+    } catch (_err) {
+      // 老服务端无 /subtitles/score 时静默保留列表
+    } finally {
+      if (seq === this.searchSeq) {
+        this.scoring = false;
+      }
+    }
+  }
+
+  private scoreColor(score: number): string {
+    if (score >= 80) {
+      return '#4ADE80';
+    }
+    if (score >= 60) {
+      return '#FBBF24';
+    }
+    return '#FF6B6B';
+  }
+
+  private scoreBg(score: number): string {
+    if (score >= 80) {
+      return '#1F4ADE80';
+    }
+    if (score >= 60) {
+      return '#1FFBBF24';
+    }
+    return '#22FF6B6B';
+  }
+
+  private scoreSummary(item: OnlineSubtitle): string {
+    if (item.score_kind === 'full') {
+      const parts: string[] = [];
+      if (item.content !== undefined) {
+        parts.push(`内容 ${item.content}`);
+      }
+      const d: Record<string, Object> | undefined = item.detail;
+      if (d !== undefined && d !== null) {
+        const seg = Number(d['seg_hits'] ?? 0);
+        if (seg > 0) {
+          parts.push(`分段 ${seg}/10`);
+        }
+        const cn = Number(d['cn_cue_ratio'] ?? -1);
+        if (cn >= 0) {
+          parts.push(`中字 ${Math.round(cn * 100)}%`);
+        }
+        const cues = Number(d['cues'] ?? 0);
+        if (cues > 0) {
+          parts.push(`${cues} 条`);
+        }
+      }
+      return parts.join(' · ');
+    }
+    if (item.reasons !== undefined && item.reasons.length > 0) {
+      return item.reasons.slice(0, 2).join(' · ');
+    }
+    return '';
+  }
+
+  private scoreWarn(item: OnlineSubtitle): string {
+    if (item.score_kind !== 'full' || item.reasons === undefined) {
+      return '';
+    }
+    for (let i = 0; i < item.reasons.length; i++) {
+      const r: string = item.reasons[i];
+      if (r.indexOf('缺漏') >= 0 || r.indexOf('乱码') >= 0 || r.indexOf('解析不出') >= 0 || r.indexOf('偏差') >= 0) {
+        return r;
+      }
+    }
+    return '';
   }
 
   private encTag(item: OwnedSubtitle): string {
@@ -390,7 +581,7 @@ export struct SubtitleBlock {
                 .onClick(() => {
                   this.pick(item.id, item.name);
                 })
-              }, (item: SubtitleItem) => `ch-${item.id}`)
+              }, (item: SubtitleItem) => `ch-${item.id}-${item.id === this.chosenId ? 1 : 0}`)
 
               ForEach(this.local, (item: LocalCandidate) => {
                 Row({ space: 8 }) {
@@ -424,57 +615,117 @@ export struct SubtitleBlock {
             .borderRadius(16)
           }
 
-          // 卡片二：已存进片库（可删）
+          // 卡片二：已存进片库（点按选用 / 右侧可删）
           if (this.owned.length > 0) {
-            Column({ space: 8 }) {
-              Text('已存进片库')
-                .fontSize(12)
-                .fontWeight(FontWeight.Medium)
-                .fontColor(Theme.TEXT_DIM)
-                .width('100%')
-                .padding({ left: 4, bottom: 2 })
+            Column({ space: 6 }) {
+              Row() {
+                Text('已存进片库')
+                  .fontSize(12)
+                  .fontWeight(FontWeight.Medium)
+                  .fontColor(Theme.TEXT_DIM)
+                Blank()
+                if (this.local.length === 0 && this.cachedItems.length === 0 && this.chosenId.length > 0) {
+                  Text('取消默认')
+                    .fontSize(11)
+                    .fontColor(Theme.TEXT_FAINT)
+                    .padding({ left: 8, right: 2, top: 2, bottom: 2 })
+                    .onClick(() => {
+                      this.pick('', '');
+                    })
+                } else {
+                  Text('点按选用')
+                    .fontSize(10.5)
+                    .fontColor(Theme.TEXT_FAINT)
+                }
+              }
+              .width('100%')
+              .padding({ left: 4, right: 4, bottom: 2 })
 
               ForEach(this.owned, (item: OwnedSubtitle) => {
-                Row({ space: 10 }) {
-                  Column({ space: 3 }) {
-                    Text(item.exists ? item.filename : `${item.filename}（已不在）`)
-                      .fontSize(13)
-                      .fontColor(Theme.TEXT)
-                      .maxLines(1)
-                      .textOverflow({ overflow: TextOverflow.Ellipsis })
-                      .width('100%')
-                    if (item.exists) {
-                      Text(item.cues !== undefined && item.cues > 0
-                        ? `${item.cues} 条${this.encTag(item)} · ${item.sample !== undefined && item.sample.length > 0
-                          ? item.sample : '（首句为空）'}`
-                        : '解析不出字幕内容（文件本身有问题，建议删除后重下）')
-                        .fontSize(10)
-                        .fontColor(item.cues !== undefined && item.cues > 0
-                          ? Theme.TEXT_FAINT : '#FF8FA0')
+                Row({ space: 8 }) {
+                  Row({ space: 8 }) {
+                    if (this.isOwnedChosen(item)) {
+                      SymbolGlyph($r('sys.symbol.checkmark'))
+                        .fontSize(13)
+                        .fontColor([Theme.ACCENT_INK])
+                    }
+                    Column({ space: 3 }) {
+                      Text(item.exists ? item.filename : `${item.filename}（已不在）`)
+                        .fontSize(13)
+                        .fontWeight(this.isOwnedChosen(item) ? FontWeight.Medium : FontWeight.Normal)
+                        .fontColor(item.exists ? Theme.TEXT : Theme.TEXT_FAINT)
                         .maxLines(1)
                         .textOverflow({ overflow: TextOverflow.Ellipsis })
                         .width('100%')
+                      if (item.exists) {
+                        Text(item.cues !== undefined && item.cues > 0
+                          ? `${item.cues} 条${this.encTag(item)} · ${item.sample !== undefined && item.sample.length > 0
+                            ? item.sample : '（首句为空）'}`
+                          : '解析不出字幕内容（文件本身有问题，建议删除后重下）')
+                          .fontSize(10)
+                          .fontColor(item.cues !== undefined && item.cues > 0
+                            ? Theme.TEXT_FAINT : '#FF8FA0')
+                          .maxLines(1)
+                          .textOverflow({ overflow: TextOverflow.Ellipsis })
+                          .width('100%')
+                      }
                     }
+                    .alignItems(HorizontalAlign.Start)
+                    .layoutWeight(1)
                   }
-                  .alignItems(HorizontalAlign.Start)
+                  .alignItems(VerticalAlign.Center)
                   .layoutWeight(1)
+                  .onClick(() => {
+                    if (item.exists) {
+                      this.pickOwned(item);
+                    }
+                  })
 
                   if (item.exists) {
+                    if (this.isOwnedChosen(item)) {
+                      Text('使用中')
+                        .fontSize(10)
+                        .fontWeight(FontWeight.Medium)
+                        .fontColor(Theme.ACCENT_INK)
+                        .padding({ left: 9, right: 9, top: 4, bottom: 4 })
+                        .backgroundColor(Theme.accentAlpha(0.18))
+                        .border({ width: 0.75, color: Theme.accentAlpha(0.55) })
+                        .borderRadius(10)
+                    } else {
+                      Text('选用')
+                        .fontSize(10.5)
+                        .fontWeight(FontWeight.Medium)
+                        .fontColor(Theme.ACCENT_INK)
+                        .padding({ left: 10, right: 10, top: 4.5, bottom: 4.5 })
+                        .backgroundColor(Theme.accentAlpha(0.14))
+                        .border({ width: 0.75, color: Theme.accentAlpha(0.42) })
+                        .borderRadius(10)
+                        .onClick(() => {
+                          this.pickOwned(item);
+                        })
+                    }
                     Text('删除')
-                      .fontSize(11)
+                      .fontSize(10.5)
                       .fontColor('#FF8FA0')
-                      .padding({ left: 11, right: 11, top: 5, bottom: 5 })
+                      .padding({ left: 10, right: 10, top: 4.5, bottom: 4.5 })
                       .backgroundColor('#24FF5F6E')
                       .border({ width: 0.75, color: '#59FF5F6E' })
-                      .borderRadius(11)
+                      .borderRadius(10)
                       .onClick(() => {
                         this.drop(item.filename);
                       })
                   }
                 }
                 .width('100%')
-                .padding({ left: 4, right: 4, top: 4, bottom: 4 })
-              }, (item: OwnedSubtitle) => `ow-${item.filename}`)
+                .alignItems(VerticalAlign.Center)
+                .padding({ left: 10, right: 10, top: 9, bottom: 9 })
+                .backgroundColor(this.isOwnedChosen(item) ? Theme.accentAlpha(0.15) : '#00000000')
+                .border({
+                  width: this.isOwnedChosen(item) ? 0.75 : 0,
+                  color: Theme.accentAlpha(0.45)
+                })
+                .borderRadius(12)
+              }, (item: OwnedSubtitle) => `ow-${item.filename}-${item.exists ? 1 : 0}-${this.isOwnedChosen(item) ? 1 : 0}`)
             }
             .width('100%')
             .padding(12)
@@ -485,12 +736,27 @@ export struct SubtitleBlock {
 
           // 卡片三：在线字幕搜索
           Column({ space: 10 }) {
-            Text('在线字幕')
-              .fontSize(12)
-              .fontWeight(FontWeight.Medium)
-              .fontColor(Theme.TEXT_DIM)
-              .width('100%')
-              .padding({ left: 4 })
+            Row({ space: 6 }) {
+              Text('在线字幕')
+                .fontSize(12)
+                .fontWeight(FontWeight.Medium)
+                .fontColor(Theme.TEXT_DIM)
+              Blank()
+              if (this.scoring) {
+                Row({ space: 5 }) {
+                  LoadingProgress()
+                    .width(12)
+                    .height(12)
+                    .color(Theme.ACCENT_INK)
+                  Text('正在评测正文评分…')
+                    .fontSize(10.5)
+                    .fontColor(Theme.ACCENT_INK)
+                }
+                .alignItems(VerticalAlign.Center)
+              }
+            }
+            .width('100%')
+            .padding({ left: 4, right: 4 })
 
             Row({ space: 8 }) {
               SymbolGlyph($r('sys.symbol.magnifyingglass'))
@@ -597,17 +863,44 @@ export struct SubtitleBlock {
                     .borderRadius(9)
                     .backgroundColor(Theme.CARD_HI)
 
-                    Column({ space: 2 }) {
-                      Text(item.name)
-                        .fontSize(12)
-                        .fontColor(this.isSaved(item) ? Theme.TEXT_FAINT : Theme.TEXT)
+                    Column({ space: 3 }) {
+                      Row({ space: 6 }) {
+                        Text(item.name)
+                          .fontSize(12)
+                          .fontColor(this.isSaved(item) ? Theme.TEXT_FAINT : Theme.TEXT)
+                          .maxLines(1)
+                          .textOverflow({ overflow: TextOverflow.Ellipsis })
+                          .layoutWeight(1)
+                        if (item.score !== undefined && item.score >= 0) {
+                          Text(item.score_kind === 'full' ? `${item.score}分` : `预估 ${item.score}`)
+                            .fontSize(10)
+                            .fontWeight(FontWeight.Bold)
+                            .fontColor(this.scoreColor(item.score))
+                            .fontFeature('"tnum" 1')
+                            .padding({ left: 6, right: 6, top: 2, bottom: 2 })
+                            .backgroundColor(this.scoreBg(item.score))
+                            .borderRadius(6)
+                        }
+                      }
+                      .width('100%')
+                      .alignItems(VerticalAlign.Center)
+
+                      Text(`${item.provider}${item.lang.length > 0 ? ' · ' + item.lang : ''}` +
+                        `${this.scoreSummary(item).length > 0 ? ' · ' + this.scoreSummary(item) : ''}`)
+                        .fontSize(10)
+                        .fontColor(Theme.TEXT_FAINT)
                         .maxLines(1)
                         .textOverflow({ overflow: TextOverflow.Ellipsis })
                         .width('100%')
-                      Text(`${item.provider}${item.lang.length > 0 ? ' · ' + item.lang : ''}`)
-                        .fontSize(10)
-                        .fontColor(Theme.TEXT_FAINT)
-                        .width('100%')
+
+                      if (this.scoreWarn(item).length > 0) {
+                        Text(this.scoreWarn(item))
+                          .fontSize(9.5)
+                          .fontColor('#FF8A8A')
+                          .maxLines(1)
+                          .textOverflow({ overflow: TextOverflow.Ellipsis })
+                          .width('100%')
+                      }
                     }
                     .alignItems(HorizontalAlign.Start)
                     .layoutWeight(1)
@@ -642,7 +935,7 @@ export struct SubtitleBlock {
                     }
                     this.useOnline(item);
                   })
-                }, (item: OnlineSubtitle) => `onl-${item.provider}-${item.name}`)
+                }, (item: OnlineSubtitle) => `onl-${item.provider}-${item.name}-${item.score_kind || 'm'}-${item.score === undefined ? -1 : item.score}`)
               }
               .width('100%')
             }

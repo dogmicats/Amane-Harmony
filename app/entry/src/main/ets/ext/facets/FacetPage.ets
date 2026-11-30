@@ -22,6 +22,8 @@ import { GachaSwitch } from '../stills/GachaSwitch';
 import { GachaWall } from '../stills/GachaWall';
 import { GlassBack, GlassCapsule, GlassGlyph, GlassSearchBar } from '../../view/GlassKit';
 import { ImmersiveGlass } from '../../common/ImmersiveGlass';
+import { PendingQueue } from '../../common/PendingQueue';
+import { SwipeSession } from '../../common/SwipeSession';
 import {
   FacetFavoriteResult, FacetItem, FacetMediaItem, FacetMediaList, FacetParams,
   emptyFacet, facetLabel, safeFacetMediaList
@@ -562,7 +564,81 @@ struct FacetPage {
   }
 
   private open(item: FacetMediaItem): void {
-    this.pushDetail(item.id);
+    if (this.pickOn) {
+      const ids: number[] = [];
+      let startIdx: number = 0;
+      for (let i = 0; i < this.items.length; i++) {
+        ids.push(this.items[i].id);
+        if (this.items[i].id === item.id) {
+          startIdx = i;
+        }
+      }
+      PendingQueue.setQueue(ids, startIdx);
+      this.pushDetail(item.id, true);
+      return;
+    }
+    this.pushDetail(item.id, false);
+  }
+
+  /** 进入类 Tinder 待下载卡片快选页（仅 self 通道且当前为待下载标签时出现）。 */
+  private openPendingPick(): void {
+    if (!this.pickOn || this.items.length === 0) {
+      return;
+    }
+    PendingQueue.setLaunch({
+      kind: this.kind,
+      facetId: this.facetId,
+      title: this.facetName(),
+      sortBy: this.sortBy,
+      order: this.order,
+      keyword: this.keyword,
+      subOnly: this.subOnly,
+      mosaic: this.mosaic,
+      total: this.total,
+      baseOffset: this.baseOffset,
+      askTarget: PENDING_ASK_TAG.indexOf(this.title) >= 0,
+      items: this.items.slice()
+    });
+    router.pushUrl({ url: 'pages/PendingPickPage' });
+  }
+
+  /** 普通分类（标签/系列/厂牌）选片快刷入口（#1）。 */
+  private openMediaSwipe(): void {
+    if (this.items.length === 0) {
+      return;
+    }
+    const list: MediaItem[] = [];
+    for (let i = 0; i < this.items.length; i++) {
+      list.push(this.cardOf(this.items[i]));
+    }
+    let pageTpl: string = '';
+    if (!this.useLocal() && this.facetId > 0) {
+      const parts: string[] = [
+        'offset={offset}',
+        `limit=${PAGE_SIZE}`,
+        `sort_by=${this.sortBy}`,
+        `order=${this.order}`
+      ];
+      if (this.keyword.length > 0) {
+        parts.push(`search=${encodeURIComponent(this.keyword)}`);
+      }
+      if (this.subOnly) {
+        parts.push('has_subtitle=true');
+      }
+      if (this.mosaic.length > 0) {
+        parts.push(`mosaic=${this.mosaic}`);
+      }
+      pageTpl = `${Store.I.user}/api/user/facets/${this.kind}/${this.facetId}/media?` + parts.join('&');
+    }
+    SwipeSession.setMediaLaunch({
+      mode: 'pick_to_watch',
+      title: this.facetName().length > 0 ? this.facetName() : facetLabel(this.kind),
+      items: list,
+      total: this.total,
+      pageUrlTemplate: pageTpl,
+      pageKind: 'facet'
+    });
+    router.pushUrl({ url: 'pages/MediaSwipePage' });
   }
 
   /**
@@ -572,8 +648,8 @@ struct FacetPage {
    * 直接推过去会被时钟压住。关窗口是异步的，所以用回调串起来；
    * 失败也要照样跳 —— 宁可详情页顶到状态栏，不能点了没反应。
    */
-  private pushDetail(id: number): void {
-    const params: DetailParams = { id: id };
+  private pushDetail(id: number, pendingFlow: boolean = false): void {
+    const params: DetailParams = pendingFlow ? { id: id, pendingFlow: true } : { id: id };
     const go: () => void = () => {
       router.pushUrl({ url: 'pages/DetailPage', params: params });
     };
@@ -1251,6 +1327,39 @@ struct FacetPage {
           .layoutWeight(1)
 
         // 收藏 / 隐藏：第一行最右（用户 11:25：别挤到下面来）
+        // 待下载标签（仅 self）：第一行最右放「快选」卡片模式入口
+        if (this.pickOn && this.items.length > 0) {
+          Row({ space: 4 }) {
+            SymbolGlyph($r('sys.symbol.rectangle_stack'))
+              .fontSize(13)
+              .fontColor([Theme.ON_ACCENT])
+            Text('快选')
+              .fontSize(12)
+              .fontWeight(FontWeight.Medium)
+              .fontColor(Theme.ON_ACCENT)
+          }
+          .alignItems(VerticalAlign.Center)
+          .padding({ left: 11, right: 12, top: 6, bottom: 6 })
+          .backgroundColor(Color.Transparent)
+          .linearGradient(Theme.ctaGradient())
+          .border({ width: 0.75, color: '#38FFFFFF' })
+          .borderRadius(16)
+          .onClick(() => {
+            this.openPendingPick();
+          })
+        } else if (!this.pickOn && this.items.length > 0 && !this.gachaOn) {
+          GlassCapsule({
+            label: '快选',
+            fs: 11.5,
+            padH: 10,
+            padV: 6,
+            radius: 15,
+            mat: true,
+            onTap: () => {
+              this.openMediaSwipe();
+            }
+          })
+        }
         if (this.kind !== 'user_tag') {
           GlassGlyph({
             glyph: this.facet.isFavorite ? '♥' : '♡',

@@ -3807,7 +3807,7 @@ export struct PlayerView {
             Button('重试')
               .height(36)
               .backgroundColor(Theme.ACCENT)
-              .fontColor('#FFFFFF')
+              .fontColor(Theme.ON_ACCENT)
               .fontSize(13)
               .onClick(() => {
                 this.errorText = '';

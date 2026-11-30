@@ -687,11 +687,15 @@ struct UpdatePage {
             ? '升级中…'
             : (this.serverUpdatable ? '升级服务器' : '已是最新'))
             .fontSize(11)
-            .fontColor(this.serverUpdatable ? '#0B0B14' : Theme.TEXT_DIM)
+            .fontWeight(this.serverUpdatable ? FontWeight.Medium : FontWeight.Normal)
+            .fontColor(this.serverUpdatable ? Theme.ON_ACCENT : Theme.TEXT_DIM)
             .textAlign(TextAlign.Center)
             .padding({ left: 12, right: 12, top: 7, bottom: 7 })
-            .backgroundColor(this.serverUpdatable ? Theme.accentAlpha(0.20) : Theme.CARD)
-            .border({ width: this.serverUpdatable ? 0.75 : 0.5, color: this.serverUpdatable ? Theme.inkAlpha(0.50) : '#16FFFFFF' })
+            .backgroundColor(Color.Transparent)
+            .linearGradient(this.serverUpdatable
+              ? Theme.ctaGradient()
+              : { angle: 132, colors: [[Theme.CARD, 0.0], [Theme.CARD, 1.0]] })
+            .border({ width: this.serverUpdatable ? 0.75 : 0.5, color: this.serverUpdatable ? '#38FFFFFF' : '#16FFFFFF' })
             .borderRadius(9)
             .onClick(() => {
               if (this.serverUpdatable) {
@@ -748,11 +752,15 @@ struct UpdatePage {
           Text(this.upState === 'upgrading' ? '升级中…' : (this.serverUpdatable
             ? `立即升级到 ${this.serverLatest}` : '检查并升级'))
             .fontSize(11)
-            .fontColor(this.serverUpdatable ? '#0B0B14' : Theme.TEXT_DIM)
+            .fontWeight(this.serverUpdatable ? FontWeight.Medium : FontWeight.Normal)
+            .fontColor(this.serverUpdatable ? Theme.ON_ACCENT : Theme.TEXT_DIM)
             .textAlign(TextAlign.Center)
             .padding({ left: 12, right: 12, top: 7, bottom: 7 })
-            .backgroundColor(this.serverUpdatable ? Theme.accentAlpha(0.20) : Theme.CARD)
-            .border({ width: this.serverUpdatable ? 0.75 : 0.5, color: this.serverUpdatable ? Theme.inkAlpha(0.50) : '#16FFFFFF' })
+            .backgroundColor(Color.Transparent)
+            .linearGradient(this.serverUpdatable
+              ? Theme.ctaGradient()
+              : { angle: 132, colors: [[Theme.CARD, 0.0], [Theme.CARD, 1.0]] })
+            .border({ width: this.serverUpdatable ? 0.75 : 0.5, color: this.serverUpdatable ? '#38FFFFFF' : '#16FFFFFF' })
             .borderRadius(9)
             .onClick(() => {
               this.upgradeNow();
@@ -973,11 +981,12 @@ struct UpdatePage {
                 Row({ space: 8 }) {
                   Text(`下载新版本 ${this.clientLatest}`)
                     .fontSize(12)
-                    .fontColor(Theme.ACCENT_INK)
+                    .fontWeight(FontWeight.Medium)
+                    .fontColor(Theme.ON_ACCENT)
                     .padding({ left: 14, right: 14, top: 8, bottom: 8 })
-                    .backgroundBlurStyle(BlurStyle.COMPONENT_THICK)
-                    .backgroundColor(Theme.accentAlpha(0.30))
-                    .border({ width: 1, color: Theme.accentAlpha(0.55) })
+                    .backgroundColor(Color.Transparent)
+                    .linearGradient(Theme.ctaGradient())
+                    .border({ width: 0.75, color: '#38FFFFFF' })
                     .borderRadius(10)
                     .onClick(() => {
                       this.startDownload();
@@ -1005,9 +1014,14 @@ struct UpdatePage {
                 Row({ space: 8 }) {
                   Text(this.savedUri.length > 0 ? '已存到手机' : '另存到手机')
                     .fontSize(12)
+                    .fontWeight(this.savedUri.length > 0 ? FontWeight.Normal : FontWeight.Medium)
                     .fontColor(this.savedUri.length > 0 ? Theme.GOLD : Theme.ON_ACCENT)
                     .padding({ left: 14, right: 14, top: 8, bottom: 8 })
-                    .backgroundColor(this.savedUri.length > 0 ? Theme.CARD_HI : Theme.ACCENT)
+                    .backgroundColor(Color.Transparent)
+                    .linearGradient(this.savedUri.length > 0
+                      ? { angle: 132, colors: [[Theme.CARD_HI, 0.0], [Theme.CARD_HI, 1.0]] }
+                      : Theme.ctaGradient())
+                    .border({ width: 0.75, color: this.savedUri.length > 0 ? '#16FFFFFF' : '#38FFFFFF' })
                     .borderRadius(10)
                     .onClick(() => {
                       if (this.savedUri.length === 0) {

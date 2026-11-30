@@ -8,6 +8,7 @@ import { Personalize } from '../common/Personalize';
 import { BrowseResult, DetailParams, FavList, MediaItem } from '../common/Types';
 import { safeItems } from '../common/Safe';
 import { BuildConfig } from '../common/BuildConfig';
+import { SwipeSession } from '../common/SwipeSession';
 import {
   AGE_BANDS, MYRATING_OPTIONS, PREF_AGE_GENDER, SortOption, VERSION_OPTIONS, ageBandParams,
   ageGenderLabel, ageGenderParam
@@ -576,6 +577,31 @@ export struct FavoritesTab {
           .borderRadius(Theme.R_PILL)
           .systemMaterial(ImmersiveGlass.materialFor(this.glassLevel))
           .clip(true)
+
+          // 收藏影片快选卡片入口（与搜索钮同规格）
+          if (this.seg === 'film' && this.items.length > 0 && !this.gachaOn) {
+            Column() {
+              SymbolGlyph($r('sys.symbol.rectangle_stack'))
+                .fontSize(17)
+                .fontColor(['#FFFFFF'])
+            }
+            .width(42)
+            .height(42)
+            .justifyContent(FlexAlign.Center)
+            .alignItems(HorizontalAlign.Center)
+            .borderRadius(21)
+            .systemMaterial(ImmersiveGlass.pressMaterial(this.glassLevel, undefined))
+            .clip(true)
+            .onClick(() => {
+              SwipeSession.setMediaLaunch({
+                mode: 'pick_to_watch',
+                title: '收藏影片',
+                items: this.items.slice(),
+                total: this.items.length
+              });
+              router.pushUrl({ url: 'pages/MediaSwipePage' });
+            })
+          }
 
           // 搜索：除剧照段外都支持页内过滤（影片走服务端 keyword，其余段本地过滤）
           if (this.canSearchHere()) {

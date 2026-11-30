@@ -354,7 +354,7 @@ struct ActorWorksPage {
           }
           Text(a.name)
             .fontSize(11)
-            .fontColor(this.coId === a.id ? '#FFFFFF' : Theme.TEXT_DIM)
+            .fontColor(this.coId === a.id ? Theme.ON_ACCENT : Theme.TEXT_DIM)
             .maxLines(1)
           Text(`${a.shared}`)
             .fontSize(10)

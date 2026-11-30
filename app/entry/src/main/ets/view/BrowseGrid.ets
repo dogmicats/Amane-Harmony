@@ -8,6 +8,7 @@ import { Personalize } from '../common/Personalize';
 import { BrowseResult, DetailParams, MediaItem } from '../common/Types';
 import { safeItems } from '../common/Safe';
 import { BuildConfig } from '../common/BuildConfig';
+import { SwipeSession } from '../common/SwipeSession';
 import { PosterCard } from './PosterCard';
 import { KeywordBox } from './KeywordBox';
 import { BottomSheet, ChipGroup, ListToolbar, SortSheet } from './ListSheets';
@@ -80,6 +81,8 @@ export struct BrowseGrid {
   /** 只看某个清单里的片（详情页 / 清单页跳过来）。0 = 不限。 */
   @Prop @Watch('onExternalChange') collectionId: number = 0;
   @Prop @Watch('onExternalChange') refreshKey: number = 0;
+  /** 外部（媒体库顶栏）点「快选」时自增触发卡片选片模式。 */
+  @Prop @Watch('onSwipeSignal') swipeSignal: number = 0;
   /** 从详情页点「N 岁」进来时预置的年龄分桶；空串=不预置。 */
   @Prop initialAgeBand: string = '';
   /** 预置排序键（如 cast_age）；空串=默认最近更新。 */
@@ -375,6 +378,33 @@ export struct BrowseGrid {
     return `${Store.I.user}/api/user/browse?${head}${fq.length > 0 ? '&' + fq : ''}`;
   }
 
+  private buildUrlTemplate(): string {
+    const head: string = `offset={offset}&limit=${PAGE_SIZE}&sort=${this.sort}&order=${this.order}`;
+    const fq: string = this.filterQuery();
+    return `${Store.I.user}/api/user/browse?${head}${fq.length > 0 ? '&' + fq : ''}`;
+  }
+
+  onSwipeSignal(): void {
+    if (this.swipeSignal > 0) {
+      this.openSwipePick();
+    }
+  }
+
+  private openSwipePick(): void {
+    if (this.items.length === 0) {
+      return;
+    }
+    SwipeSession.setMediaLaunch({
+      mode: 'pick_to_watch',
+      title: this.scopeLabel(),
+      items: this.items.slice(),
+      total: this.total,
+      pageUrlTemplate: this.buildUrlTemplate(),
+      pageKind: 'browse'
+    });
+    router.pushUrl({ url: 'pages/MediaSwipePage' });
+  }
+
   private reload(): void {
     this.error = '';
     // 筛选条件一改就会走到这里：先把「现在有几个筛选项」报给顶栏（七改）
@@ -583,6 +613,19 @@ export struct BrowseGrid {
         this.openSheet('filter');
       }
     }) {
+      if (this.items.length > 0) {
+        Text('快选')
+          .fontSize(11)
+          .fontWeight(FontWeight.Medium)
+          .fontColor(Theme.ACCENT_INK)
+          .padding({ left: 9, right: 9, top: 4, bottom: 4 })
+          .backgroundColor(Theme.accentAlpha(0.18))
+          .border({ width: 0.5, color: Theme.inkAlpha(0.42) })
+          .borderRadius(12)
+          .onClick(() => {
+            this.openSwipePick();
+          })
+      }
       // 抽卡模式：换一种看法，不改筛选/排序
       if (BuildConfig.ENABLE_GACHA) {
         GachaSwitch({

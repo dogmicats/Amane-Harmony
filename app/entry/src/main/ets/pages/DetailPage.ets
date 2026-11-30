@@ -40,6 +40,7 @@ import { SectionHead } from '../view/SectionHead';
 import { ArtColor } from '../common/ArtColor';
 import { Haptics } from '../common/Haptics';
 import { Motion, CoverRect } from '../common/Motion';
+import { PendingQueue } from '../common/PendingQueue';
 
 import { CommentSheet, commentPreview } from '../view/CommentSheet';
 import { PlayerView } from '../view/PlayerView';
@@ -203,6 +204,11 @@ export struct DetailPage {
   @State pendingAsk: boolean = false;
   @State pickWant: boolean = false;
   @State pickSkip: boolean = false;
+  /** 从待下载标签/快选页进入连续审核模式：点完「要 / 不要」原地切下一部。 */
+  @State pendingFlow: boolean = false;
+  @State pendingRemain: number = 0;
+  @State pendingBusy: boolean = false;
+  private bodyScroller: Scroller = new Scroller();
   private pendingTags: string[] = ['破解待下载', '网友推荐待下载'];
   private pendingAskTag: string = '网友推荐待下载';
   /** 离线缓存记录快照：下载/排队/完成时刷新按钮文字（2.5.7）。 */
@@ -274,6 +280,11 @@ export struct DetailPage {
       this.pPos = pos > 5 ? pos : 0;
       this.pKey = params.fileKey === undefined || params.fileKey === null ? '' : params.fileKey;
       this.pName = params.fileName === undefined || params.fileName === null ? '' : params.fileName;
+    }
+    if (params !== undefined && params !== null && params.pendingFlow === true && BuildConfig.CHANNEL !== 'public') {
+      this.pendingFlow = true;
+      this.pendingRemain = PendingQueue.remainingAfterCurrent();
+      this.prefetchNextPending();
     }
     this.load();
     // 2.6.1.84：顺手把播放首块热起来 —— 用户从详情页点「播放」时就不用再等网盘回源
@@ -981,8 +992,43 @@ export struct DetailPage {
     }
   }
 
+  /** 后台预取队列下一部的详情到缓存，切下一部时几乎零等待。 */
+  private prefetchNextPending(): void {
+    const nextId: number = PendingQueue.peekNext();
+    if (nextId <= 0 || !Store.I.ready) {
+      return;
+    }
+    const url: string = `${Store.I.user}/api/user/item/${nextId}`;
+    if (cachedBody(url) !== undefined) {
+      return;
+    }
+    httpGet(url, Store.I.token).then((text: string) => {
+      cachePut(url, text, 1800000);
+    }).catch(() => {});
+  }
+
+  /** 连续审核模式：用 replaceUrl 原地切到下一部待下载影片，子组件全量刷新且不叠加返回栈。 */
+  private switchToPendingMovie(nextId: number): void {
+    const params: DetailParams = { id: nextId, pendingFlow: true };
+    router.replaceUrl({ url: 'pages/DetailPage', params: params });
+  }
+
+  /** 连续审核模式：不表态，直接切到列表下一部。 */
+  private skipToNextPending(): void {
+    if (this.pendingBusy || !this.pendingFlow || !PendingQueue.hasNext()) {
+      return;
+    }
+    const nextId: number = PendingQueue.advance();
+    if (nextId > 0) {
+      this.switchToPendingMovie(nextId);
+    }
+  }
+
   /** 点「要 / 不要」：要 → 进下载队列；不要 → worker 摘标签 + 写 CSV + 拉黑。 */
   private async decidePending(decision: string): Promise<void> {
+    if (this.pendingBusy) {
+      return;
+    }
     const num: string = this.detail.number;
     if (num === undefined || num === null || num.length === 0) {
       return;
@@ -1003,6 +1049,7 @@ export struct DetailPage {
       }
       target = r.index === 1 ? 'jav' : 'pojie';
     }
+    this.pendingBusy = true;
     const oldW: boolean = this.pickWant;
     const oldS: boolean = this.pickSkip;
     this.pickWant = decision === 'want';
@@ -1017,18 +1064,42 @@ export struct DetailPage {
       };
       await httpPost(`${Store.I.user}/api/user/pending/decide`, Store.I.token,
         JSON.stringify(payload));
-      // 决策一落库，服务端就把标签摘了 —— 这里立刻把两颗钮收掉，
-      // 稍等再退回列表，让用户看到「那条不见了」而不是「点了没反应」。
+      PendingQueue.recordDecided(this.detail.id, num, decision);
+      if (decision === 'want') {
+        Haptics.tap();
+      } else {
+        Haptics.thud();
+      }
+      if (this.pendingFlow && PendingQueue.hasNext()) {
+        const nextId: number = PendingQueue.advance();
+        const rem: number = PendingQueue.remainingAfterCurrent();
+        this.pendingRemain = rem;
+        this.toast = decision === 'want'
+          ? `已排入下载 · 下一部（余 ${rem + 1} 部）`
+          : `已标记不要 · 下一部（余 ${rem + 1} 部）`;
+        setTimeout(() => {
+          this.switchToPendingMovie(nextId);
+        }, 260);
+        setTimeout(() => {
+          this.toast = '';
+        }, 1400);
+        return;
+      }
+      // 队列到底或非连续入口：收起按钮并返回
       this.pendingOn = false;
-      this.toast = decision === 'want' ? '已排入下载队列' : '已标记不要（会从标签里清掉）';
+      this.pendingBusy = false;
+      this.toast = this.pendingFlow
+        ? (decision === 'want' ? '已排入下载 · 本批已全部处理完' : '已标记不要 · 本批已全部处理完')
+        : (decision === 'want' ? '已排入下载队列' : '已标记不要（会从标签里清掉）');
       setTimeout(() => {
         this.toast = '';
         router.back();
-      }, 900);
+      }, 750);
     } catch (err) {
       const e = err as BusinessError;
       this.pickWant = oldW;
       this.pickSkip = oldS;
+      this.pendingBusy = false;
       this.toast = e.code === 404 ? '服务端未启用待下载扩展' : '标记失败，请重试';
       setTimeout(() => {
         this.toast = '';
@@ -2300,7 +2371,7 @@ export struct DetailPage {
    */
   @Builder
   Body() {
-        Scroll() {
+        Scroll(this.bodyScroller) {
           Column() {
             // 顶部原来是 340vp 的剧照大图，现在这块位置留给播放器（16:9）。
             // 播放器/海报是页面根 Stack 里的一层（固定不滚动），这里只用等高的
@@ -3177,6 +3248,25 @@ export struct DetailPage {
             .onClick(() => {
               this.decidePending('skip');
             })
+            if (this.pendingFlow && this.pendingRemain > 0) {
+              Row({ space: 2 }) {
+                Text('下一部')
+                  .fontSize(12)
+                  .fontColor('#E6FFFFFF')
+                Text('›')
+                  .fontSize(13)
+                  .fontColor('#B3FFFFFF')
+              }
+              .alignItems(VerticalAlign.Center)
+              .padding({ left: 10, right: 9, top: 7, bottom: 7 })
+              .borderRadius(15)
+              .backgroundBlurStyle(BlurStyle.COMPONENT_THICK)
+              .backgroundColor('#38000000')
+              .border({ width: 0.75, color: '#2EFFFFFF' })
+              .onClick(() => {
+                this.skipToNextPending();
+              })
+            }
           }
           .width('100%')
           .justifyContent(FlexAlign.End)

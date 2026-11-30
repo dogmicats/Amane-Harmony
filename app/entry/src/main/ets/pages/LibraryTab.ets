@@ -166,6 +166,9 @@ export struct LibraryTab {
   @State barW: number = 0;
   @State titleW: number = 0;
   @State actsW: number = 0;
+  @State swipeSignal: number = 0;
+  @StorageProp('nav_bar_hidden') navHidden: boolean = false;
+  @StorageProp('amaneNavInset') navInset: number = 0;
 
   aboutToAppear(): void {
     this.libs = Store.I.libraries;
@@ -400,6 +403,28 @@ export struct LibraryTab {
    *   2. 展开时它自己上主题色 —— 一颗「按下去变亮、再按变暗」的按钮，
    *      比任何额外的指示器都直接，而且不新增控件。
    */
+  /** 右下角悬浮快选玻璃圆钮：不挤占顶栏库名宽度，单手拇指区随底栏顺滑让位。 */
+  @Builder
+  SwipeOrb() {
+    Column() {
+      SymbolGlyph($r('sys.symbol.rectangle_stack'))
+        .fontSize(19)
+        .fontColor(['#FFFFFF'])
+    }
+    .width(46)
+    .height(46)
+    .justifyContent(FlexAlign.Center)
+    .alignItems(HorizontalAlign.Center)
+    .borderRadius(23)
+    .backgroundBlurStyle(BlurStyle.COMPONENT_THICK)
+    .backgroundColor('#2E1A161C')
+    .border({ width: 0.75, color: '#38FFFFFF' })
+    .shadow({ radius: 16, color: '#80000000', offsetX: 0, offsetY: 6 })
+    .onClick(() => {
+      this.swipeSignal += 1;
+    })
+  }
+
   @Builder
   SearchTrigger() {
     GlassIcon({
@@ -882,6 +907,7 @@ export struct LibraryTab {
           // 用户说「默认顶到最上面也不是很好」—— 现在静止时第一排完整落在标题栏下方，
           // 一滚动这段留白就跟着内容滚走，海报钻进标题栏底下给玻璃采样。
           headerTopPad: this.topInset + BAR_H + 4,
+          swipeSignal: this.swipeSignal,
           gachaOn: $gachaOn,
           showSort: $showSort,
           showFilter: $showFilter,
@@ -901,6 +927,20 @@ export struct LibraryTab {
         // 压在最上层（`zIndex(10)` 在 builder 里），用 `position` 钉在标题栏下沿 ——
         // 它不参与 Stack 的布局流，所以展开/收起时下面的网格**一帧都不动**。
         this.SearchLayer()
+
+        // 右下角快选玻璃圆钮：完全还给顶栏「媒体库 ‹ 库名 ›」宽度，单手直接拇指触发
+        if (!this.gachaOn && !this.showSort && !this.showFilter && !this.searchOpen) {
+          Column() {
+            this.SwipeOrb()
+          }
+          .width('100%')
+          .height('100%')
+          .justifyContent(FlexAlign.End)
+          .alignItems(HorizontalAlign.End)
+          .padding({ right: 16, bottom: this.navHidden ? (this.navInset + 22) : (this.navInset + 86) })
+          .animation({ duration: 220, curve: Curve.EaseOut })
+          .hitTestBehavior(HitTestMode.Transparent)
+        }
 
         // 玻璃边框交给材质自己画（2026-11-17 三十改）：
         // 真机上 ImmersiveMaterial 生效后胶囊自带边缘高光与阴影，我们之前自绘的那条

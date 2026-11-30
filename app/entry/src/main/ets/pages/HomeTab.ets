@@ -17,6 +17,7 @@ import { HomeData, HomeRow, LibraryInfo, MediaItem, BrowseParams, DetailParams, 
 import { CardPayload, KEY_CARD, payloadOf } from '../common/CardCache';
 import { safeHome } from '../common/Safe';
 import { BuildConfig } from '../common/BuildConfig';
+import { SwipeSession } from '../common/SwipeSession';
 import { Reason, ReasonPack, ReasonLine } from '../common/Reason';
 import { HeroBanner } from '../view/HeroBanner';
 import { MediaRow } from '../view/MediaRow';
@@ -1183,6 +1184,30 @@ export struct HomeTab {
     return '';
   }
 
+  /** #5 每日推荐沉浸卡片入口：带上每部片的推荐理由一起送进卡片栈。 */
+  private openDailySwipe(s: HomeSection): void {
+    if (s.items.length === 0) {
+      return;
+    }
+    const reasonMap: Map<number, string> = new Map();
+    if (this.reasonOn) {
+      for (let i = 0; i < this.reasonPack.lines.length; i++) {
+        const ln: ReasonLine = this.reasonPack.lines[i];
+        if (ln.id > 0 && ln.reason.length > 0) {
+          reasonMap.set(ln.id, ln.reason);
+        }
+      }
+    }
+    SwipeSession.setMediaLaunch({
+      mode: 'daily_rec',
+      title: s.title.length > 0 ? s.title : '每日推荐',
+      items: s.items.slice(),
+      total: s.items.length,
+      reasons: reasonMap
+    });
+    router.pushUrl({ url: 'pages/MediaSwipePage' });
+  }
+
   build() {
     // ★ 2026-11-18 四十三改：整页套一层 Navigation ★
     //
@@ -1332,6 +1357,10 @@ export struct HomeTab {
                   whyLabel: this.reasonOn ? '推荐理由' : '',
                   onWhy: () => {
                     router.pushUrl({ url: 'pages/ReasonsPage' });
+                  },
+                  swipeLabel: '快选',
+                  onSwipe: () => {
+                    this.openDailySwipe(s);
                   },
                   onTap: (item: MediaItem) => {
                     this.openDetail(item);

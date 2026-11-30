@@ -21,21 +21,72 @@ const ROWS: AboutRow[] = [
 @Entry
 @Component
 struct AboutHubPage {
+  @StorageProp('update_dot_client') dotClient: boolean = false;
+  @StorageProp('update_dot_server') dotServer: boolean = false;
+  @StorageProp('update_ver_client') verClient: string = '';
+  @StorageProp('update_ver_server') verServer: string = '';
+
+  private updateHint(): string {
+    if (this.dotClient && this.verClient.length > 0) {
+      return `v${this.verClient}`;
+    }
+    if (this.dotServer && this.verServer.length > 0) {
+      return `服务端 ${this.verServer}`;
+    }
+    return '有新版本';
+  }
+
+  @Builder
+  UpdateDot(size: number, color: string) {
+    Row()
+      .width(size)
+      .height(size)
+      .borderRadius(size / 2)
+      .backgroundColor(color)
+      .shadow({ radius: 6, color: color, offsetX: 0, offsetY: 0 })
+  }
+
   @Builder
   EntryRow(r: AboutRow) {
     Row({ space: 12 }) {
       SettingsIconTile({ icon: r.icon, tileSize: 36, iconSize: 17 })
       Column({ space: 2 }) {
-        Text(r.title)
-          .fontSize(14.5)
-          .fontWeight(FontWeight.Medium)
-          .fontColor(Theme.TEXT)
+        Row({ space: 6 }) {
+          Text(r.title)
+            .fontSize(14.5)
+            .fontWeight(FontWeight.Medium)
+            .fontColor(Theme.TEXT)
+          if (r.url === 'pages/UpdatePage' && (this.dotClient || this.dotServer)) {
+            Row({ space: 3 }) {
+              if (this.dotClient) {
+                this.UpdateDot(7, '#FF453A')
+              }
+              if (this.dotServer) {
+                this.UpdateDot(6.5, '#FF9F0A')
+              }
+            }
+          }
+        }
+        .alignItems(VerticalAlign.Center)
         Text(r.desc)
           .fontSize(11)
           .fontColor(Theme.TEXT_FAINT)
       }
       .alignItems(HorizontalAlign.Start)
       .layoutWeight(1)
+
+      if (r.url === 'pages/UpdatePage' && (this.dotClient || this.dotServer)) {
+        Text(this.updateHint())
+          .fontSize(10.5)
+          .fontWeight(FontWeight.Medium)
+          .fontColor(Theme.ACCENT_INK)
+          .fontFeature('"tnum" 1')
+          .padding({ left: 8, right: 8, top: 2.5, bottom: 2.5 })
+          .backgroundColor(Theme.accentAlpha(0.18))
+          .border({ width: 0.5, color: Theme.inkAlpha(0.42) })
+          .borderRadius(Theme.R_PILL)
+          .margin({ right: 2 })
+      }
       SettingsChevron({ glyphSize: 13 })
     }
     .width('100%')

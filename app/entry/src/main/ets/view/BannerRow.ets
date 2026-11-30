@@ -24,6 +24,9 @@ export struct BannerRow {
   /** 行头「推荐理由」入口；空串 = 不显示（设置里关掉推荐理由时）。 */
   whyLabel: string = '';
   onWhy: () => void = () => {};
+  /** 行头「卡片快选」入口；空串 = 不显示（#5 每日推荐沉浸卡片）。 */
+  swipeLabel: string = '';
+  onSwipe: () => void = () => {};
   onMore: () => void = () => {};
   onTap: (item: MediaItem) => void = () => {};
   /**
@@ -94,6 +97,28 @@ export struct BannerRow {
         .alignItems(HorizontalAlign.Start)
 
         Blank()
+
+        if (this.swipeLabel.length > 0 && this.items.length > 0) {
+          Row({ space: 3 }) {
+            SymbolGlyph($r('sys.symbol.rectangle_stack'))
+              .fontSize(11)
+              .fontColor([Theme.ON_ACCENT])
+            Text(this.swipeLabel)
+              .fontSize(10.5)
+              .fontWeight(FontWeight.Medium)
+              .fontColor(Theme.ON_ACCENT)
+          }
+          .alignItems(VerticalAlign.Center)
+          .padding({ left: 9, right: 9, top: 4.5, bottom: 4.5 })
+          .backgroundColor(Color.Transparent)
+          .linearGradient(Theme.ctaGradient())
+          .border({ width: 0.5, color: '#38FFFFFF' })
+          .borderRadius(12)
+          .margin({ right: 6 })
+          .onClick(() => {
+            this.onSwipe();
+          })
+        }
 
         // 推荐理由：只占行头一个小 chip，卡片内一行文字都不加，
         // 理由全部放进点开的底部抽屉里读（见 HomeTab.ReasonSheet）。

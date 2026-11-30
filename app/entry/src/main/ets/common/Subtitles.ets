@@ -30,6 +30,28 @@ export interface OnlineSubtitle {
   ref: string;
   /** 服务端算好的落盘语言后缀（chs / cht / eng…），用来和「已下载」对号。 */
   lang_tag?: string;
+  /** 字幕评分（0–100）：初始为元数据预估分，正文评测完升级为综合分（元数据×0.4+内容×0.6）。 */
+  score?: number;
+  meta?: number;
+  content?: number;
+  /** 'meta' | 'full' */
+  score_kind?: string;
+  reasons?: string[];
+  detail?: Record<string, Object>;
+}
+
+export interface OnlineScoreEntry {
+  score: number;
+  meta: number;
+  content: number;
+  score_kind: string;
+  reasons: string[];
+  detail: Record<string, Object>;
+}
+
+export interface OnlineScoreResult {
+  ok: boolean;
+  scores: Record<string, OnlineScoreEntry>;
 }
 
 export interface ProviderError {
@@ -70,8 +92,11 @@ export interface OwnedSubtitle {
   cues?: number;
   /** 首句，判断内容对不对/是不是乱码用。 */
   sample?: string;
-  /** 服务端实际采用的编码（GBK / UTF-16LE / BIG5…），排查乱码用。 */
+  /** 实际采用的编码（GBK / UTF-16LE / BIG5…），排查乱码用。 */
   encoding?: string;
+  /** 若该文件已入服务端缓存，直接给出对应的 subtitle_id（供片库列表识别当前选中与直选）。 */
+  subtitle_id?: string;
+  subtitle_ids?: string[];
 }
 
 /** 该片上次选的字幕（服务端记住的），播放页一打开就用它恢复。
@@ -356,6 +381,25 @@ export class SubtitleClient {
       `?item_id=${itemId}&q=${encodeURIComponent(q)}&${SubtitleClient.q()}`;
     const text: string = await httpGet(url, Store.I.token);
     return JSON.parse(text) as OnlineSubtitleResult;
+  }
+
+  /** 对手动搜索出来的在线候选做完整正文评分（元数据×0.4 + 内容×0.6）。 */
+  static async score(itemId: number, items: OnlineSubtitle[]): Promise<Record<string, OnlineScoreEntry>> {
+    const url: string = `${Store.I.user}/api/user/subtitles/score?${SubtitleClient.q()}`;
+    const slim: Record<string, Object>[] = [];
+    for (let i = 0; i < items.length && i < 8; i++) {
+      const it: OnlineSubtitle = items[i];
+      slim.push({
+        'provider': it.provider,
+        'name': it.name,
+        'lang': it.lang,
+        'ref': it.ref
+      });
+    }
+    const body: string = JSON.stringify({ 'item_id': itemId, 'items': slim });
+    const text: string = await httpPost(url, Store.I.token, body, 35000);
+    const parsed: OnlineScoreResult = JSON.parse(text) as OnlineScoreResult;
+    return parsed.scores === undefined || parsed.scores === null ? {} : parsed.scores;
   }
 
   /** 落盘：优先进视频同目录（跨设备、Emby 也认），写不进就落服务端缓存。 */

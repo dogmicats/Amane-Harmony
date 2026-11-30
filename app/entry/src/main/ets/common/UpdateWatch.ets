@@ -36,14 +36,18 @@ export class UpdateWatch {
   private static started: boolean = false;
   private static running: boolean = false;
 
-  /** 启动一次静默检测（幂等）。App 起来调一次即可。 */
+  /** 启动一次静默检测（幂等）。每次冷启 App 都会在首屏后自动检查一次。 */
   static ensureStarted(): void {
     if (UpdateWatch.started) {
       return;
     }
     UpdateWatch.started = true;
+    AppStorage.setOrCreate<boolean>(UpdateWatch.KEY_CLIENT, false);
+    AppStorage.setOrCreate<boolean>(UpdateWatch.KEY_SERVER, false);
+    AppStorage.setOrCreate<string>(UpdateWatch.KEY_CLIENT_VER, '');
+    AppStorage.setOrCreate<string>(UpdateWatch.KEY_SERVER_VER, '');
     setTimeout(() => {
-      UpdateWatch.quietCheck();
+      UpdateWatch.quietCheck(2, true);
     }, START_DELAY_MS);
   }
 
@@ -103,22 +107,24 @@ export class UpdateWatch {
     Store.I.prefSetString(PREF_LAST, `${Date.now()}`);
   }
 
-  static async quietCheck(retry: boolean = true): Promise<void> {
+  static async quietCheck(retriesLeft: number = 1, force: boolean = false): Promise<void> {
     if (UpdateWatch.running) {
       return;
     }
     if (!Store.I.ready) {
-      if (retry) {
+      if (retriesLeft > 0) {
         setTimeout(() => {
-          UpdateWatch.quietCheck(false);
+          UpdateWatch.quietCheck(retriesLeft - 1, force);
         }, 5000);
       }
       return;
     }
-    const last: number = Number(Store.I.prefString(PREF_LAST, '0'));
-    const now: number = Date.now();
-    if (last > 0 && now - last < MIN_GAP_MS) {
-      return;                    // 限流：刚查过就别再打，红点状态保持上次结果
+    if (!force) {
+      const last: number = Number(Store.I.prefString(PREF_LAST, '0'));
+      const now: number = Date.now();
+      if (last > 0 && now - last < MIN_GAP_MS) {
+        return;                    // 会话内限流：避免频繁重复打清单
+      }
     }
     UpdateWatch.running = true;
     try {
