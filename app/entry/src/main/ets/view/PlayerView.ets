@@ -22,6 +22,7 @@ import { BackgroundPlay } from '../common/BackgroundPlay';
 import { BackAudio } from '../common/BackAudio';
 import { PlayHandoff, PlaySession } from '../common/PlaySession';
 import { PlayerChrome } from '../view/PlayerChrome';
+import { MediaChapter, ChaptersPayload, fetchChapters, formatMs } from '../common/ChaptersApi';
 
 
 const SPEEDS: number[] = [0.75, 1.0, 1.25, 1.5, 2.0];
@@ -448,6 +449,15 @@ export struct PlayerView {
    * 两套判据同时保留：Down 判据管精确，时间窗管兜底。
    */
   private subPanelDown: boolean = false;
+  /** Phase 2b：章节列表、抽屉开关、「只看剧情」自动跳过与回看提示。 */
+  @Local chapters: MediaChapter[] = [];
+  @Local showChaptersDrawer: boolean = false;
+  @Local plotOnly: boolean = false;
+  @Local skipToastTitle: string = '';
+  @Local skipBackSec: number = -1;
+  private skipDisabledIdx: number = -1;
+  private skipToastTimer: number = -1;
+  @Local palAccent: string = Theme.ACCENT;
   private stylePanelDown: boolean = false;
   @Local subLabels: string[] = [];
   @Local audioLabels: string[] = [];
@@ -538,6 +548,7 @@ export struct PlayerView {
       this.openMedia();
     }
     this.loadDanmuConf();
+    this.loadChapters();
     this.lastDanmuTick = Date.now();
     this.danmuTimer = setInterval(() => {
       this.tickDanmu();
@@ -1206,6 +1217,10 @@ export struct PlayerView {
       this.duration = st.duration;
       this.playing = st.playing;
       this.buffering = st.buffering;
+      // Phase 2b：「只看剧情」模式自动平滑跳过 nsfw 段落
+      if (this.plotOnly && this.chapters.length > 0 && this.playing && !this.buffering && nowMs - this.lastSeekAt > 2000) {
+        this.checkPlotOnlySkip();
+      }
       this.refreshBufferOverlay();
       this.bitrate = st.videoBitrate > 0 ? st.videoBitrate : 0;
       this.bandwidthWarn = Store.I.onWan && this.bitrate > 10000000;
@@ -3441,6 +3456,9 @@ export struct PlayerView {
           collapsed: this.collapsedChrome(),
           locked: this.screenLocked,
           aspectMode: this.aspectMode,
+          chapters: this.chapters,
+          plotOnly: this.plotOnly,
+          accentColor: this.palAccent,
           onBack: () => {
             this.onExited();
           },
@@ -3506,6 +3524,9 @@ export struct PlayerView {
             this.panelKind = 'audio';
             this.toggleSubs();
             this.panelKind = 'audio';
+          },
+          onChapters: () => {
+            this.showChaptersDrawer = !this.showChaptersDrawer;
           },
           onMute: () => {
             this.volume = this.volume > 0 ? 0 : 100;
@@ -3580,6 +3601,14 @@ export struct PlayerView {
               width: 0.75,
               color: this.seekCancel ? '#80FF6B81' : Theme.accentAlpha(0.55)
             })
+          }
+          if (this.chapterTitleAt(this.seekPreview).length > 0) {
+            Text(this.chapterTitleAt(this.seekPreview))
+              .fontSize(11)
+              .fontWeight(FontWeight.Medium)
+              .fontColor(Theme.ACCENT_INK)
+              .maxLines(1)
+              .textOverflow({ overflow: TextOverflow.Ellipsis })
           }
           Row({ space: 8 }) {
             Text(clock(this.seekPreview))
@@ -4664,6 +4693,149 @@ export struct PlayerView {
         })
       }
 
+      // Phase 2b：「只看剧情」角落轻提示 + [回看]
+      if (this.skipToastTitle.length > 0) {
+        Row({ space: 10 }) {
+          Text(`已跳至 · ${this.skipToastTitle}`)
+            .fontSize(12)
+            .fontColor('#FFFFFF')
+            .maxLines(1)
+          if (this.skipBackSec >= 0) {
+            Text('回看')
+              .fontSize(11.5)
+              .fontWeight(FontWeight.Medium)
+              .fontColor(this.palAccent)
+              .padding({ left: 8, right: 8, top: 3, bottom: 3 })
+              .backgroundColor('#26FFFFFF')
+              .borderRadius(10)
+              .onClick(() => {
+                const back: number = this.skipBackSec;
+                this.skipToastTitle = '';
+                this.skipBackSec = -1;
+                if (back >= 0) {
+                  this.seekTo(back);
+                }
+              })
+          }
+        }
+        .padding({ left: 13, right: 10, top: 7, bottom: 7 })
+        .backgroundBlurStyle(BlurStyle.COMPONENT_THICK)
+        .backgroundColor('#CC0E0E14')
+        .border({ width: 0.6, color: '#33FFFFFF' })
+        .borderRadius(16)
+        .position({ x: 14, y: 54 })
+      }
+
+      // Phase 2b：章节半屏抽屉（完整播放 | 只看剧情 + 可点击章节列表）
+      if (this.showChaptersDrawer && this.chapters.length > 0) {
+        Column() {
+          Column({ space: 10 }) {
+            Row({ space: 8 }) {
+              Text('章节')
+                .fontSize(14)
+                .fontWeight(FontWeight.Bold)
+                .fontColor('#FFFFFF')
+              Row({ space: 4 }) {
+                Text('完整播放')
+                  .fontSize(11)
+                  .fontColor(!this.plotOnly ? Theme.ON_ACCENT : Theme.TEXT_DIM)
+                  .padding({ left: 9, right: 9, top: 4, bottom: 4 })
+                  .backgroundColor(!this.plotOnly ? this.palAccent : '#1FFFFFFF')
+                  .borderRadius(11)
+                  .onClick(() => {
+                    this.plotOnly = false;
+                    this.skipDisabledIdx = -1;
+                  })
+                Text('只看剧情')
+                  .fontSize(11)
+                  .fontColor(this.plotOnly ? Theme.ON_ACCENT : Theme.TEXT_DIM)
+                  .padding({ left: 9, right: 9, top: 4, bottom: 4 })
+                  .backgroundColor(this.plotOnly ? this.palAccent : '#1FFFFFFF')
+                  .borderRadius(11)
+                  .onClick(() => {
+                    this.plotOnly = true;
+                    this.skipDisabledIdx = -1;
+                  })
+              }
+              Blank()
+              SymbolGlyph($r('sys.symbol.xmark'))
+                .fontSize(14)
+                .fontColor(['#B3FFFFFF'])
+                .padding(4)
+                .onClick(() => {
+                  this.showChaptersDrawer = false;
+                })
+            }
+            .width('100%')
+            .alignItems(VerticalAlign.Center)
+
+            Scroll() {
+              Column({ space: 6 }) {
+                ForEach(this.chapters, (ch: MediaChapter) => {
+                  Row({ space: 10 }) {
+                    Text(formatMs(ch.start_ms))
+                      .fontSize(11)
+                      .fontColor(ch.kind === 'plot' ? Theme.ACCENT_INK : Theme.TEXT_FAINT)
+                      .fontFeature('"tnum" 1')
+                      .width(44)
+                    Column({ space: 2 }) {
+                      Text(ch.title)
+                        .fontSize(12.5)
+                        .fontWeight(FontWeight.Medium)
+                        .fontColor(this.isCurrentChapter(ch) ? this.palAccent : '#F2FFFFFF')
+                        .maxLines(1)
+                        .textOverflow({ overflow: TextOverflow.Ellipsis })
+                      if (ch.quote_text.length > 0) {
+                        Text(`“${ch.quote_text}”`)
+                          .fontSize(10.5)
+                          .fontColor('#8CFFFFFF')
+                          .maxLines(1)
+                          .textOverflow({ overflow: TextOverflow.Ellipsis })
+                      }
+                    }
+                    .alignItems(HorizontalAlign.Start)
+                    .layoutWeight(1)
+
+                    Text(ch.kind === 'plot' ? '剧情' : '互动')
+                      .fontSize(9.5)
+                      .fontColor(ch.kind === 'plot' ? Theme.ACCENT_INK : '#80FFFFFF')
+                      .padding({ left: 6, right: 6, top: 2, bottom: 2 })
+                      .backgroundColor(ch.kind === 'plot' ? Theme.alphaOf(this.palAccent, 0.2) : '#18FFFFFF')
+                      .borderRadius(6)
+                  }
+                  .width('100%')
+                  .padding({ left: 10, right: 10, top: 8, bottom: 8 })
+                  .backgroundColor(this.isCurrentChapter(ch) ? Theme.alphaOf(this.palAccent, 0.16) : '#14FFFFFF')
+                  .borderRadius(10)
+                  .onClick(() => {
+                    this.skipDisabledIdx = ch.kind === 'nsfw' ? ch.idx : -1;
+                    this.seekTo(Math.floor(ch.start_ms / 1000));
+                    this.showChaptersDrawer = false;
+                  })
+                }, (ch: MediaChapter) => `pch-${ch.idx}-${this.plotOnly ? 1 : 0}`)
+              }
+              .width('100%')
+            }
+            .constraintSize({ maxHeight: 240 })
+            .scrollBar(BarState.Off)
+          }
+          .width('100%')
+          .padding({ left: 16, right: 16, top: 14, bottom: 18 })
+          .backgroundBlurStyle(BlurStyle.COMPONENT_THICK)
+          .backgroundColor('#E6121018')
+          .borderRadius({ topLeft: 18, topRight: 18 })
+          .border({ width: 0.75, color: '#2EFFFFFF' })
+          .onClick(() => {})
+        }
+        .width('100%')
+        .height('100%')
+        .justifyContent(FlexAlign.End)
+        .backgroundColor('#66000000')
+        .onClick(() => {
+          this.showChaptersDrawer = false;
+        })
+      }
+
       // （打分提示已改为「转回竖屏时由详情页高亮评分区」，这里不再弹卡）
     }
     .width('100%')
@@ -4673,6 +4845,86 @@ export struct PlayerView {
     .backgroundColor('#000000')
   }
 
+
+  /** Phase 2b：加载本片章节列表与动态主色（纯只读查询，不影响播放起播速度）。 */
+  private async loadChapters(): Promise<void> {
+    if (this.metaId <= 0 || !Store.I.ready) {
+      return;
+    }
+    try {
+      const res: ChaptersPayload = await fetchChapters(this.metaId);
+      if (res.chapters.length > 0) {
+        this.chapters = res.chapters;
+      }
+    } catch (e) {
+      // 无章节静默忽略
+    }
+    try {
+      const raw: string = await httpGet(`${Store.I.user}/api/user/palette/${this.metaId}`, Store.I.token);
+      const obj = JSON.parse(raw) as Record<string, Object>;
+      const pal = obj['palette'] as Record<string, Object>;
+      if (pal !== undefined && pal !== null && typeof pal['dominant'] === 'string') {
+        const d: string = pal['dominant'] as string;
+        if (d.length === 7) {
+          this.palAccent = d;
+        }
+      }
+    } catch (e) {
+      // 回退默认主题色
+    }
+  }
+
+  private chapterTitleAt(sec: number): string {
+    const ms: number = sec * 1000;
+    for (let i = 0; i < this.chapters.length; i++) {
+      const c = this.chapters[i];
+      if (ms >= c.start_ms && ms <= c.end_ms) {
+        return c.title;
+      }
+    }
+    return '';
+  }
+
+  private isCurrentChapter(ch: MediaChapter): boolean {
+    const ms: number = this.pos * 1000;
+    return ms >= ch.start_ms && ms <= ch.end_ms;
+  }
+
+  private checkPlotOnlySkip(): void {
+    const ms: number = this.pos * 1000;
+    for (let i = 0; i < this.chapters.length; i++) {
+      const ch = this.chapters[i];
+      if (ch.kind === 'nsfw' && ch.idx !== this.skipDisabledIdx &&
+        ms >= ch.start_ms + 2500 && ms < ch.end_ms - 1500) {
+        // 寻找后续下一个剧情段落（合并相邻 nsfw 及 <15s 极短间隔）
+        let target: MediaChapter | undefined = undefined;
+        for (let j = i + 1; j < this.chapters.length; j++) {
+          const cand = this.chapters[j];
+          if (cand.kind === 'plot' && (cand.end_ms - cand.start_ms) >= 15000) {
+            target = cand;
+            break;
+          }
+        }
+        if (target !== undefined) {
+          const backSec: number = Math.max(0, Math.floor(this.pos));
+          const jumpSec: number = Math.max(0, Math.floor(target.start_ms / 1000) - 1);
+          this.skipDisabledIdx = ch.idx;
+          this.skipBackSec = backSec;
+          this.skipToastTitle = target.title;
+          this.seekTo(jumpSec);
+          if (this.skipToastTimer >= 0) {
+            clearTimeout(this.skipToastTimer);
+          }
+          this.skipToastTimer = setTimeout(() => {
+            this.skipToastTitle = '';
+            this.skipBackSec = -1;
+            this.skipToastTimer = -1;
+          }, 2600);
+        }
+        break;
+      }
+    }
+  }
 
   /** 看完就地打分卡（第 2 条）：5 星 + 语义标签，和详情页共用一套。 */
   @Builder

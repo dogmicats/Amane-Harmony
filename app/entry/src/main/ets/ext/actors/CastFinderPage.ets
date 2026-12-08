@@ -1609,7 +1609,7 @@ struct CastFinderPage {
         }
       })
       Column({ space: 3 }) {
-        PageTitle({ text: '甄选', fs: 18 })
+        PageTitle({ text: '高级筛选', fs: 18 })
         Text(this.total > 0 ? `${this.total} 部符合条件` : '演员 / 人数 / 标签 / 番号… 一处全筛')
           .fontSize(10)
           .fontColor(Theme.TEXT_FAINT)
@@ -1716,7 +1716,7 @@ struct CastFinderPage {
   @Builder
   Toolbar() {
     Row({ space: 8 }) {
-      Text(this.total > 0 ? `${this.total} 部符合条件` : '设定条件，开始甄选')
+      Text(this.total > 0 ? `${this.total} 部符合条件` : '设定条件，开始筛选')
         .fontSize(11)
         .fontColor(Theme.TEXT_FAINT)
         .maxLines(1)
@@ -1739,7 +1739,7 @@ struct CastFinderPage {
       })
 
       ToolPill({
-        label: this.filterCount() > 0 ? `甄选 ${this.filterCount()}` : '甄选',
+        label: this.filterCount() > 0 ? `筛选 ${this.filterCount()}` : '筛选',
         active: this.filterCount() > 0,
         onTap: () => {
           this.showFilter = true;
@@ -1754,7 +1754,7 @@ struct CastFinderPage {
   @Builder
   FilterSheet() {
     BottomSheet({
-      title: '甄选',
+      title: '高级筛选',
       actionLabel: '清空',
       onAction: () => {
         this.clearAll();
@@ -2637,7 +2637,7 @@ struct CastFinderPage {
           }
         })
         GlassBox({ radius: 23, padH: 14, padV: 9, mat: true }) {
-          PageTitle({ text: '共演筛选', fs: 18 })
+          PageTitle({ text: '高级筛选', fs: 18 })
         }
         Blank()
         GlassCapsule({
@@ -2757,7 +2757,7 @@ struct CastFinderPage {
                   .fontSize(30)
                   .fontColor(Theme.TEXT_FAINT)
                 Text(this.filterCount() === 0
-                  ? '点右上角「甄选」设定筛选条件'
+                  ? '点右上角「筛选」设定高级筛选条件'
                   : '没有符合条件的片子')
                   .fontSize(12)
                   .fontColor(Theme.TEXT_DIM)

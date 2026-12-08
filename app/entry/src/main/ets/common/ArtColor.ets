@@ -353,6 +353,51 @@ export class ArtColor {
     return toHex(hsl.h + 14, Math.min(0.82, hsl.s + 0.06), 0.70);
   }
 
+  /** 按 WCAG 相对亮度算按钮前景字色（暖黄等高亮主色配深字，其余配白字）。 */
+  static contrastOn(hex: string): string {
+    if (hex.length !== 7 || hex.charAt(0) !== '#') {
+      return '#FFFFFF';
+    }
+    const r: number = parseInt(hex.substring(1, 3), 16) / 255;
+    const g: number = parseInt(hex.substring(3, 5), 16) / 255;
+    const b: number = parseInt(hex.substring(5, 7), 16) / 255;
+    const lr: number = r <= 0.04045 ? r / 12.92 : Math.pow((r + 0.055) / 1.055, 2.4);
+    const lg: number = g <= 0.04045 ? g / 12.92 : Math.pow((g + 0.055) / 1.055, 2.4);
+    const lb: number = b <= 0.04045 ? b / 12.92 : Math.pow((b + 0.055) / 1.055, 2.4);
+    const lum: number = 0.2126 * lr + 0.7152 * lg + 0.0722 * lb;
+    return lum > 0.42 ? '#141210' : '#FFFFFF';
+  }
+
+  /** 低明度深黑底晕（守住暗黑背景不发灰）。 */
+  static mutedBg(accent: string): string {
+    if (accent.length !== 7 || accent.charAt(0) !== '#') {
+      return '#121018';
+    }
+    const r: number = parseInt(accent.substring(1, 3), 16);
+    const g: number = parseInt(accent.substring(3, 5), 16);
+    const b: number = parseInt(accent.substring(5, 7), 16);
+    if (r !== r || g !== g || b !== b) {
+      return '#121018';
+    }
+    const hsl: Hsl = toHsl(r, g, b);
+    return toHex(hsl.h, Math.min(0.42, hsl.s * 0.55), 0.11);
+  }
+
+  /** 高通透边缘光色（给 EdgeLight 使用）。 */
+  static glowOf(accent: string): string {
+    if (accent.length !== 7 || accent.charAt(0) !== '#') {
+      return Theme.ACCENT_INK;
+    }
+    const r: number = parseInt(accent.substring(1, 3), 16);
+    const g: number = parseInt(accent.substring(3, 5), 16);
+    const b: number = parseInt(accent.substring(5, 7), 16);
+    if (r !== r || g !== g || b !== b) {
+      return Theme.ACCENT_INK;
+    }
+    const hsl: Hsl = toHsl(r, g, b);
+    return toHex(hsl.h, Math.min(0.75, hsl.s * 0.85), 0.76);
+  }
+
   /** 清空缓存（设置页「清理缓存」和换主题时不用调，换片子 URL 本来就会变）。 */
   static clear(): void {
     mem.clear();

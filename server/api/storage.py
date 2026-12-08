@@ -36,9 +36,13 @@ class StorageMixin(object):
         known = {k["key"] for k in storage.KINDS + [storage._DB_KIND]}
         if key not in known:
             return self._error(400, f"没有这一块：{key}")
-        # 数据库/写真图没有"上限"概念（是数据不是缓存）—— 明确拒绝，而不是静默忽略
+        # 数据库/写真图/AI 模型没有"上限"概念（前两块是用户数据，模型体积固定）—— 明确拒绝，而不是静默忽略
         if key in ("db", "photos"):
             return self._error(409, "这一块是用户数据，不设上限也不会自动清理")
+        if key == "models":
+            return self._error(409, "AI 模型体积固定，不设自动上限；如需腾出空间可直接卸载")
+        if key == "vision_outputs":
+            return self._error(409, "语义引擎产出随剧照数量按需生成，不设自动上限；如需腾出空间可直接清空重建")
         try:
             mb = int(body.get("mb"))
         except (TypeError, ValueError):

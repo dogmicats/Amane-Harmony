@@ -225,6 +225,39 @@ function pump(): void {
   }
 }
 
+function isImageMagic(buf: ArrayBuffer): boolean {
+  if (buf.byteLength < 16) {
+    return false;
+  }
+  const u = new Uint8Array(buf, 0, 12);
+  // JPEG FF D8 FF
+  if (u[0] === 0xFF && u[1] === 0xD8 && u[2] === 0xFF) {
+    return true;
+  }
+  // PNG 89 50 4E 47
+  if (u[0] === 0x89 && u[1] === 0x50 && u[2] === 0x4E && u[3] === 0x47) {
+    return true;
+  }
+  // WEBP RIFF....WEBP
+  if (u[0] === 0x52 && u[1] === 0x49 && u[2] === 0x46 && u[3] === 0x46 &&
+      u[8] === 0x57 && u[9] === 0x45 && u[10] === 0x42 && u[11] === 0x50) {
+    return true;
+  }
+  // GIF87a / GIF89a
+  if (u[0] === 0x47 && u[1] === 0x49 && u[2] === 0x46 && u[3] === 0x38) {
+    return true;
+  }
+  // AVIF / HEIC ftyp
+  if (u[4] === 0x66 && u[5] === 0x74 && u[6] === 0x79 && u[7] === 0x70) {
+    return true;
+  }
+  // BMP
+  if (u[0] === 0x42 && u[1] === 0x4D) {
+    return true;
+  }
+  return false;
+}
+
 async function download(url: string): Promise<void> {
   const req = http.createHttp();
   try {
@@ -239,7 +272,7 @@ async function download(url: string): Promise<void> {
       return;
     }
     const buf = resp.result as ArrayBuffer;
-    if (buf.byteLength === 0) {
+    if (buf.byteLength === 0 || !isImageMagic(buf)) {
       return;
     }
     const name: string = `${fnv(url)}${extOf(url)}`;

@@ -1,25 +1,44 @@
 import { router } from '@kit.ArkUI';
 import { webview } from '@kit.ArkWeb';
+import { pasteboard } from '@kit.BasicServicesKit';
 import { Store } from '../common/Store';
 import { Theme } from '../common/Theme';
 import { setPageFullScreen } from '../common/PageFullscreen';
 import { GlassGlyph, PageTitle, GlassBack} from '../view/GlassKit';
 
-/** 网页兜底：刮削、入库、任务队列等管理动作仍在 amane 自己的页面上做。 */
+interface WebPageParams {
+  url?: string;
+  title?: string;
+}
+
+/** 网页容器：无参时打开上游 amane 管理页，带 url 参数时直接打开外部页面（如演员官方 SNS / 百科）。 */
 @Entry
 @Component
 struct WebPage {
   private controller: webview.WebviewController = new webview.WebviewController();
   @State progress: number = 0;
+  @State pageTitle: string = '网页管理';
+  @State isExternal: boolean = false;
+  @State toast: string = '';
   private url: string = '';
 
   aboutToAppear(): void {
-    this.url = `${Store.I.amane}/`;
-    // 网页端登录靠 amane_token cookie，这里直接种进去，省一次手动登录
-    try {
-      webview.WebCookieManager.configCookieSync(this.url, `amane_token=${Store.I.token}`);
-    } catch (error) {
-      console.error(`[amane] set web cookie: ${error}`);
+    const p = router.getParams() as WebPageParams;
+    const target: string = (p !== undefined && p !== null && p.url !== undefined) ? p.url.trim() : '';
+    if (target.startsWith('http://') || target.startsWith('https://')) {
+      this.url = target;
+      this.isExternal = true;
+      this.pageTitle = (p.title !== undefined && p.title.trim().length > 0) ? p.title.trim() : '外部网页';
+    } else {
+      this.url = `${Store.I.amane}/`;
+      this.isExternal = false;
+      this.pageTitle = '网页管理';
+      // 仅对自有 amane 网页种 amane_token cookie，绝不向外站泄露令牌
+      try {
+        webview.WebCookieManager.configCookieSync(this.url, `amane_token=${Store.I.token}`);
+      } catch (error) {
+        console.error(`[amane] set web cookie: ${error}`);
+      }
     }
   }
 
@@ -45,8 +64,26 @@ struct WebPage {
           router.back();
           }
         })
-        PageTitle({ text: '网页管理', fs: 18 })
+        PageTitle({ text: this.pageTitle, fs: 17 })
         Blank()
+        if (this.isExternal) {
+          Text('复制链接')
+            .fontSize(11.5)
+            .fontColor(Theme.ACCENT_INK)
+            .padding({ left: 8, right: 8, top: 4, bottom: 4 })
+            .backgroundColor('#1EFFFFFF')
+            .borderRadius(10)
+            .onClick(() => {
+              try {
+                const data = pasteboard.createData(pasteboard.MIMETYPE_TEXT_PLAIN, this.url);
+                pasteboard.getSystemPasteboard().setDataSync(data);
+                this.toast = '已复制链接';
+                setTimeout(() => { this.toast = ''; }, 1600);
+              } catch (e) {
+                // 静默
+              }
+            })
+        }
         Text('刷新')
           .fontSize(12)
           .fontColor(Theme.TEXT_DIM)

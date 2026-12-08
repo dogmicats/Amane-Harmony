@@ -2570,12 +2570,14 @@ def pick_fanart(row: sqlite3.Row) -> str:
              if isinstance(u, str) and u.startswith("http")]
     if cands:
         dims = _dims_bulk(cands)
-        # 1) 已验证的横图：先看 720 宽，再退一步 400 宽
+        # 1) 已验证的横图：先看 720 宽，再退一步 400 宽（统一走 public_image 校验白名单，避免生成 400 的代理地址）
         for min_w in (FAN_MIN_W, FAN_FALLBACK_W):
             for url in cands:
                 d = dims.get(url)
                 if d and _is_wide(d[0], d[1], min_w):
-                    return _img_proxy(url)
+                    pu = public_image(url)
+                    if pu:
+                        return pu
         # 2) 这批还没量过 → 立刻用 thumb 兜底（不糊），同时排后台去量
         unknown = [u for u in cands if u not in dims]
         if unknown:
@@ -2588,8 +2590,12 @@ def pick_fanart(row: sqlite3.Row) -> str:
             d = dims.get(url)
             if d and not _is_wide(d[0], d[1], FAN_FALLBACK_W):
                 continue
-            return _img_proxy(url)
-        return _img_proxy(cands[0])
+            pu = public_image(url)
+            if pu:
+                return pu
+        pu0 = public_image(cands[0])
+        if pu0:
+            return pu0
     return _first_thumb(row) or pick_poster(row)
 
 def marks_of(conn: sqlite3.Connection, ids: list) -> dict:
@@ -4949,23 +4955,20 @@ def cached_home(fresh: bool = False, hero_pool: str = "all",
     # 诊断字段（2026-11-15）：「服务器认为今天是哪天」。每日推荐按这个日期翻页，
     # 以后再有人问「为什么昨天和今天一样」，看一眼这个字段就知道是不是时区/跨天问题。
     base["home_date"] = today_local().isoformat()
-    # ★ hero 不进缓存（2026-11-14 12:00 用户定）★
-    # 「每次进 App 首页大图都要换新」，而这份缓存是 5 分钟的 —— 若 hero 跟着缓存走，
-    # 用户连续切几次首页（甚至重开 App）看到的还是同一批。
-    # 所以这里丢掉缓存里的 hero，每次现算一份（只查 160 行 + 取 6 部，开销可忽略）。
-    # 每日推荐仍按当日种子固定 —— 那是用户要的语义，两者从这一版起彻底分开。
-    base.pop("hero", None)
-    try:
-        base["hero"] = build_hero(6, fresh=True,
+    # 仅在 fresh=1 或缓存里无 hero 时重算，切页/返回首页复用 5 分钟缓存，避免 Hero 频繁跳片与打断大图加载
+    if fresh or not base.get("hero"):
+        try:
+            new_hero = build_hero(6, fresh=True,
                                   exclude={b.get("id") for b in (base.get("banners") or [])},
                                   pool=hero_pool, spec=hero_spec)
-    except Exception as exc:      # noqa: BLE001
-        # 现算失败就把缓存里那份放回去（有总比空着强），但要让日志说明白
-        log(f"WARN 首页 hero 现算失败，退回缓存: {exc}")
-        if hit:
-            base["hero"] = (hit[1] or {}).get("hero") or []
-        else:
-            base["hero"] = []
+            base["hero"] = new_hero
+            _home_cache[key] = (now, dict(base))
+        except Exception as exc:      # noqa: BLE001
+            log(f"WARN 首页 hero 现算失败，退回缓存: {exc}")
+            if hit:
+                base["hero"] = (hit[1] or {}).get("hero") or []
+            else:
+                base["hero"] = []
     base["generated_at"] = now_iso()
     return base
 
@@ -5079,45 +5082,116 @@ def invalidate_item_caches() -> None:
     with _banner_warm_lock:
         _banner_id_warming.clear()
 
-def serve_image(url: str) -> tuple[bytes, str]:
+def _looks_like_image(data: bytes) -> bool:
+    if not data or len(data) < 16:
+        return False
+    head = data[:16]
+    if head.startswith(b"\xff\xd8\xff"):
+        return True
+    if head.startswith(b"\x89PNG\r\n\x1a\n"):
+        return True
+    if head[:4] == b"RIFF" and head[8:12] == b"WEBP":
+        return True
+    if head.startswith((b"GIF87a", b"GIF89a")):
+        return True
+    if head[4:8] == b"ftyp":
+        return True
+    if head.startswith(b"BM"):
+        return True
+    return False
+
+
+def serve_image(url: str, max_w: int = 0) -> tuple[bytes, str]:
     os.makedirs(IMAGE_CACHE, exist_ok=True)
     digest = hashlib.sha1(url.encode("utf-8")).hexdigest()
+    w_clamped = max(120, min(int(max_w), 1600)) if max_w and int(max_w) > 0 else 0
+
+    # 若请求缩略图宽度，优先直接命中缩略图盘缓存（30~60KB，画廊首图/瀑布流秒开）
+    if w_clamped > 0:
+        thumb_path = os.path.join(IMAGE_CACHE, f"{digest}_w{w_clamped}.jpg")
+        if os.path.exists(thumb_path) and os.path.getsize(thumb_path) > 64:
+            with open(thumb_path, "rb") as fh:
+                tdata = fh.read()
+            if _looks_like_image(tdata):
+                return tdata, "image/jpeg"
+
+    raw_data: bytes | None = None
+    raw_ctype = "image/jpeg"
     for ext in (".jpg", ".png", ".webp", ".gif"):
         path = os.path.join(IMAGE_CACHE, digest + ext)
         if os.path.exists(path) and os.path.getsize(path) > 0:
-            ctype = mimetypes.guess_type(path)[0] or "image/jpeg"
             with open(path, "rb") as fh:
-                return fh.read(), ctype
-    if not host_allowed(url):
-        log(f"图片域名不在白名单: {urlparse(url).hostname} | {url[:140]}")
-        raise ValueError("host not allowed")
-    req = Request(url, headers={
-        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/122 Safari/537.36",
-        "Referer": "https://www.javbus.com/",
-        "Accept": "image/avif,image/webp,image/apng,image/*,*/*;q=0.8",
-    })
-    with _opener.open(req, timeout=20) as resp:
-        data = resp.read(8 * 1024 * 1024)
-        ctype = resp.headers.get("Content-Type", "image/jpeg").split(";")[0]
-    if not data:
-        raise ValueError("empty image")
-    ext = ".jpg"
-    if "png" in ctype:
-        ext = ".png"
-    elif "webp" in ctype:
-        ext = ".webp"
-    elif "gif" in ctype:
-        ext = ".gif"
-    with open(os.path.join(IMAGE_CACHE, digest + ext), "wb") as fh:
-        fh.write(data)
-    # 写完顺手检查一次上限（storage 内部有 5 分钟节流，不会每张图都扫目录）。
-    # 延迟 import：storage 里要用本模块的 PLAY_DISK，顶层互相 import 会成环。
-    try:
-        from core import storage as _storage
-        _storage.enforce_img_cap()
-    except Exception as exc:          # noqa: BLE001
-        log(f"WARN imgcache 淘汰检查失败（不影响取图）: {exc}")
-    return data, ctype
+                cached_b = fh.read()
+            if _looks_like_image(cached_b):
+                raw_data = cached_b
+                raw_ctype = mimetypes.guess_type(path)[0] or "image/jpeg"
+                break
+            else:
+                try:
+                    os.remove(path)
+                except OSError:
+                    pass
+
+    if raw_data is None:
+        if not host_allowed(url):
+            log(f"图片域名不在白名单: {urlparse(url).hostname} | {url[:140]}")
+            raise ValueError("host not allowed")
+        parsed = urlparse(url)
+        ref = "https://www.javbus.com/"
+        host_l = (parsed.hostname or "").lower()
+        if "dmm.co.jp" in host_l or "mgstage" in host_l or "jsdelivr" in host_l or "wikimedia" in host_l:
+            ref = f"{parsed.scheme}://{parsed.netloc}/"
+        req = Request(url, headers={
+            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/122 Safari/537.36",
+            "Referer": ref,
+            "Accept": "image/avif,image/webp,image/apng,image/*,*/*;q=0.8",
+        })
+        with _opener.open(req, timeout=16) as resp:
+            data = resp.read(8 * 1024 * 1024)
+            ctype = resp.headers.get("Content-Type", "image/jpeg").split(";")[0]
+        if not data or not _looks_like_image(data):
+            raise ValueError("invalid image payload")
+        ext = ".jpg"
+        if "png" in ctype:
+            ext = ".png"
+        elif "webp" in ctype:
+            ext = ".webp"
+        elif "gif" in ctype:
+            ext = ".gif"
+        with open(os.path.join(IMAGE_CACHE, digest + ext), "wb") as fh:
+            fh.write(data)
+        raw_data = data
+        raw_ctype = ctype
+        try:
+            from core import storage as _storage
+            _storage.enforce_img_cap()
+        except Exception as exc:          # noqa: BLE001
+            log(f"WARN imgcache 淘汰检查失败（不影响取图）: {exc}")
+
+    if w_clamped > 0 and raw_data:
+        try:
+            import io as _io
+            from PIL import Image as _PILImage  # type: ignore
+            with _PILImage.open(_io.BytesIO(raw_data)) as im:
+                iw, ih = im.size
+                if iw > w_clamped and iw > 0:
+                    nh = max(1, int(ih * w_clamped / iw))
+                    im = im.convert("RGB").resize((w_clamped, nh), _PILImage.LANCZOS)
+                    buf = _io.BytesIO()
+                    im.save(buf, format="JPEG", quality=80, optimize=True)
+                    tdata = buf.getvalue()
+                    if tdata:
+                        thumb_path = os.path.join(IMAGE_CACHE, f"{digest}_w{w_clamped}.jpg")
+                        try:
+                            with open(thumb_path, "wb") as tfh:
+                                tfh.write(tdata)
+                        except OSError:
+                            pass
+                        return tdata, "image/jpeg"
+        except Exception:
+            pass
+
+    return raw_data, raw_ctype
 
 class _PlayJob:
     """一块数据的下载任务：边下边用，下载完进 LRU 缓存。"""

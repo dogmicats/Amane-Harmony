@@ -19,6 +19,7 @@ import { CollectionInfo, fetchCollections } from '../ext/collections/CollectionT
 import { PosterCard } from '../view/PosterCard';
 import { BottomSheet, ChipGroup, ListToolbar, SortSheet } from '../view/ListSheets';
 import { GlassCapsule, GlassGlyph, GlassBack} from '../view/GlassKit';
+import { AiConfigData, PlotTagPageParams, fetchAiConfig, formatMs } from '../common/ChaptersApi';
 
 /** 联想 / 搜索可选的类型，顺序即 chip 顺序、也是结果分组顺序。 */
 const ALL_KINDS: string[] = ['film', 'actor', 'director', 'tag', 'series', 'studio'];
@@ -113,6 +114,122 @@ interface AliasPostBody {
   targets: AliasTargetSpec[];
 }
 
+interface SearchVisualParams {
+  channelId?: number;
+}
+
+interface SmartChapterHit {
+  idx: number;
+  title: string;
+  start_ms: number;
+  quote_text: string;
+  thumb?: string;
+}
+
+interface SmartMovieItem extends MediaItem {
+  match_tier?: string;
+  match_reasons?: string[];
+  matched_chapter?: SmartChapterHit;
+  evidence_img?: string;
+  evidence_ms?: number;
+  evidence_label?: string;
+}
+
+interface SmartChipObj {
+  id: string;
+  kind: string;
+  label: string;
+  negated?: boolean;
+}
+
+interface SmartPinSpec {
+  name: string;
+  prompt_text: string;
+  tags: string[];
+}
+
+interface SmartSearchBody {
+  q: string;
+  limit: number;
+  drop_chips?: string[];
+}
+
+interface SmartStillItem {
+  still_key: string;
+  url: string;
+  metadata_id: number;
+  number: string;
+  title: string;
+  same_frame?: boolean;
+  match_reason?: string;
+}
+
+interface SmartEntityItem {
+  kind: string;
+  id: number;
+  name: string;
+  cover: string;
+  subtitle: string;
+}
+
+interface SmartSceneItem {
+  metadata_id: number;
+  number: string;
+  title: string;
+  chapter_idx: number;
+  chapter_title: string;
+  start_ms: number;
+  quote_text: string;
+  thumb: string;
+  plot_tags?: string[];
+}
+
+interface SmartParsedQuery {
+  terms?: string[];
+  concepts?: string[];
+  actors?: string[];
+  plot_tags?: string[];
+  moods?: string[];
+  mood_labels?: string[];
+  learned?: string[];
+  fuzzy?: string[];
+  chips?: string[];
+  chip_objs?: SmartChipObj[];
+  year?: string;
+}
+
+interface SmartSuggestionItem {
+  kind: string;
+  id: number;
+  label: string;
+  query: string;
+  subtitle?: string;
+}
+
+interface SmartSearchResp {
+  ok: boolean;
+  q: string;
+  parsed?: SmartParsedQuery;
+  entities?: SmartEntityItem[];
+  suggestions?: SmartSuggestionItem[];
+  scenes?: SmartSceneItem[];
+  movies: SmartMovieItem[];
+  stills: SmartStillItem[];
+  relaxed_reason?: string;
+  pin_spec?: SmartPinSpec;
+}
+
+interface SmartGuideGroup {
+  label: string;
+  items: string[];
+}
+
+const SMART_GUIDE_GROUPS: SmartGuideGroup[] = [
+  { label: '组合', items: ['学生制服 黑丝 不要合集', '桃乃木香奈 黑丝'] },
+  { label: '条件', items: ['25岁以下', '25岁以下 中文字幕 2024', 'E杯以上 170以上'] },
+  { label: '桥段', items: ['把柄胁迫', '温泉出差', '不要NTR 职场'] }
+];
+
 /** 「1.3.47」→ [1,3,47]；非法段按 0 算（服务端可能回 `dev` 之类）。 */
 function verParts(ver: string): number[] {
   const out: number[] = [];
@@ -140,6 +257,11 @@ function verAtLeast(ver: string, min: string): boolean {
     }
   }
   return true;
+}
+
+/** 是否像番号（如 GHMT-36 / ABP-171）：精确命中时不走 OR 放宽，避免搜出两百部无关片。 */
+function isCodeLike(q: string): boolean {
+  return /^[A-Za-z]{2,10}[-_\s]?\d{1,6}[A-Za-z]?$/.test(q.trim());
 }
 
 /** 与服务端一致的拆词口径（空格 / - / _ / /），只数词数，用来判断放宽值不值得发。 */
@@ -193,6 +315,163 @@ function tierLabel(tier: number): string {
     return '相关';
   }
   return '更多';
+}
+
+/**
+ * 智能搜索专属魔法胶囊：显式固定紧凑胶囊宽高（避免子层 width:100% 撑爆顶栏比例），
+ * 融合魔法棒星标 + 极光渐变 + 轻盈星光粒子闪烁 + 流光扫过，离页即停零开销。
+ */
+@Component
+struct SmartSearchCapsule {
+  @Prop busy: boolean = false;
+  onTap: () => void = () => {};
+
+  @State private twinkle: number = 0;
+  @State private sheenX: number = -46;
+  private animTimer: number = -1;
+  private step: number = 0;
+
+  aboutToAppear(): void {
+    this.startLoop();
+  }
+
+  aboutToDisappear(): void {
+    if (this.animTimer >= 0) {
+      clearInterval(this.animTimer);
+      this.animTimer = -1;
+    }
+  }
+
+  private startLoop(): void {
+    if (this.animTimer >= 0) {
+      return;
+    }
+    this.animTimer = setInterval(() => {
+      this.step = (this.step + 1) % 6;
+      animateTo({ duration: 900, curve: Curve.EaseInOut }, () => {
+        this.twinkle = this.step % 2 === 0 ? 1 : 0;
+      });
+      if (this.step === 0 || this.step === 3) {
+        this.sheenX = -44;
+        animateTo({ duration: 1050, curve: Curve.EaseInOut }, () => {
+          this.sheenX = 88;
+        });
+      }
+    }, 950);
+  }
+
+  build() {
+    Stack({ alignContent: Alignment.Center }) {
+      // 1) 扫过胶囊的斜向流光条（高度严格 <= 38，绝不撑破胶囊）
+      Column()
+        .width(20)
+        .height(38)
+        .rotate({ angle: 20 })
+        .translate({ x: this.sheenX })
+        .linearGradient({
+          angle: 90,
+          colors: [['#00FFFFFF', 0], ['#4DFFFFFF', 0.5], ['#00FFFFFF', 1]]
+        })
+        .hitTestBehavior(HitTestMode.None)
+
+      // 2) 4 颗轻盈星光粒子（严格落在 78x38 胶囊内）
+      Text('✦')
+        .fontSize(6.5)
+        .fontColor('#FFF8D6')
+        .opacity(0.28 + this.twinkle * 0.72)
+        .scale({ x: 0.78 + this.twinkle * 0.35, y: 0.78 + this.twinkle * 0.35 })
+        .position({ x: 7, y: 3 })
+        .hitTestBehavior(HitTestMode.None)
+      Column()
+        .width(2.5)
+        .height(2.5)
+        .borderRadius(1.25)
+        .backgroundColor('#E9D5FF')
+        .opacity(0.92 - this.twinkle * 0.60)
+        .position({ x: 23, y: 5 })
+        .hitTestBehavior(HitTestMode.None)
+      Text('✦')
+        .fontSize(6)
+        .fontColor('#FFFFFF')
+        .opacity(0.90 - this.twinkle * 0.58)
+        .scale({ x: 1.05 - this.twinkle * 0.30, y: 1.05 - this.twinkle * 0.30 })
+        .position({ x: 63, y: 4 })
+        .hitTestBehavior(HitTestMode.None)
+      Column()
+        .width(2.5)
+        .height(2.5)
+        .borderRadius(1.25)
+        .backgroundColor('#FDE68A')
+        .opacity(0.32 + this.twinkle * 0.65)
+        .position({ x: 52, y: 29 })
+        .hitTestBehavior(HitTestMode.None)
+
+      // 3) 前景：魔法棒图标 + 智搜文案
+      Row({ space: 4 }) {
+        SymbolGlyph($r('sys.symbol.wand_and_stars'))
+          .fontSize(13.5)
+          .fontColor(['#FFFFFF'])
+          .rotate({ angle: this.twinkle > 0.5 ? -8 : 4 })
+        Text(this.busy ? '探索中' : '搜索')
+          .fontSize(12.5)
+          .fontWeight(FontWeight.Bold)
+          .fontColor('#FFFFFF')
+          .maxLines(1)
+      }
+      .alignItems(VerticalAlign.Center)
+    }
+    .width(this.busy ? 86 : 76)
+    .height(38)
+    .borderRadius(19)
+    .linearGradient({
+      angle: 125,
+      colors: [[Theme.ACCENT, 0.0], ['#8B5CF6', 0.56], ['#C084FC', 1.0]]
+    })
+    .clip(true)
+    .border({ width: 0.75, color: '#66FFFFFF' })
+    .shadow({ radius: 12, color: Theme.accentAlpha(0.42), offsetY: 2 })
+    .onClick(() => {
+      this.onTap();
+    })
+  }
+}
+
+/** 搜索结果纯净剧照瓦片：画面零文字遮挡，轻点进影片，长按呼出「找类似画面 / 查看大图 / 查看影片」。 */
+@Component
+struct SmartStillTile {
+  @Prop still: SmartStillItem;
+  onTap: () => void = () => {};
+  onZoom: () => void = () => {};
+  onFindSimilar: () => void = () => {};
+
+  @Builder
+  StillMenu() {
+    Menu() {
+      MenuItem({ content: '找类似画面' })
+        .onClick(() => { this.onFindSimilar(); })
+      MenuItem({ content: '查看大图' })
+        .onClick(() => { this.onZoom(); })
+      if (this.still.metadata_id > 0) {
+        MenuItem({ content: this.still.number.length > 0 ? `查看影片 · ${this.still.number}` : '查看所属影片' })
+          .onClick(() => { this.onTap(); })
+      }
+    }
+  }
+
+  build() {
+    Image(Store.I.img(this.still.url).indexOf('/img?') >= 0 && Store.I.img(this.still.url).indexOf('&w=') < 0
+      ? `${Store.I.img(this.still.url)}&w=480` : Store.I.img(this.still.url))
+      .width('100%')
+      .aspectRatio(16 / 10)
+      .objectFit(ImageFit.Cover)
+      .borderRadius(10)
+      .backgroundColor(Theme.CARD)
+      .border({ width: 0.5, color: '#22FFFFFF' })
+      .onClick(() => {
+        this.onTap();
+      })
+      .bindContextMenu(this.StillMenu, ResponseType.LongPress)
+  }
 }
 
 @Entry
@@ -255,6 +534,28 @@ struct SearchPage {
   /** 排序 / 筛选抽屉（2.5.6.13 起与媒体库、分类墙、收藏同一套）。 */
   @State showSort: boolean = false;
   @State showFilter: boolean = false;
+  /** 统一搜索：有可用 AI API 时默认开启智能搜片；未配置或暂停时自动降级回旧版基础搜索。 */
+  @State smartMode: boolean = AppStorage.get<boolean>('amaneAiKnown') === true
+    ? AppStorage.get<boolean>('amaneAiReady') === true : false;
+  @State aiKnown: boolean = AppStorage.get<boolean>('amaneAiKnown') === true;
+  @State aiConfigured: boolean = AppStorage.get<boolean>('amaneAiConfigured') === true;
+  @State aiPaused: boolean = AppStorage.get<boolean>('amaneAiPaused') === true;
+  @State aiBannerDismissed: boolean = false;
+  @State veNeedOnboard: boolean = false;
+  @State veTierLabel: string = '';
+  @State smartTab: string = 'movies';
+  @State smartLoading: boolean = false;
+  @State smartMovies: SmartMovieItem[] = [];
+  @State smartStills: SmartStillItem[] = [];
+  @State smartEntities: SmartEntityItem[] = [];
+  @State smartSuggestions: SmartSuggestionItem[] = [];
+  @State smartScenes: SmartSceneItem[] = [];
+  @State smartIntentChips: string[] = [];
+  @State smartChipObjs: SmartChipObj[] = [];
+  @State droppedChips: string[] = [];
+  @State smartRelaxedReason: string = '';
+  @State showPartial: boolean = false;
+  @State searchError: string = '';
   private seq: number = 0;
   private sugSeq: number = 0;
   private sugTimer: number = -1;
@@ -274,6 +575,9 @@ struct SearchPage {
     this.loadCollections();
     // 版本号决定「提示」与「放宽」开不开；一次 ping 就够，别等用到时才问
     this.probeVersion();
+    // 探测大模型 API 是否已配置：未配置自动降级旧版基础搜索，配置后自动启用 AI 智能搜索
+    this.probeAiConfig();
+    this.probeVisionOnboard();
     this.fAgeGender = Store.I.prefString(PREF_AGE_GENDER, 'female');
     // 从分类页点「自建系列 / 自建标签」进来时直接带上词（2.5.5.4）
     this.applyIncomingKeyword();
@@ -435,6 +739,8 @@ struct SearchPage {
     this.seq++;
     this.searched = false;
     this.loading = false;
+    this.smartLoading = false;
+    this.searchError = '';
     // 词变了，「放宽」这件事就不再成立：旧提示留着会让人以为新结果也是放宽来的
     this.relaxed = false;
     this.strictTotal = 0;
@@ -507,6 +813,59 @@ struct SearchPage {
       const e = err as BusinessError;
       console.error(`[amane] ping: ${e.code} ${e.message}`);
     }
+  }
+
+  private async probeAiConfig(): Promise<void> {
+    try {
+      const cfg: AiConfigData = await fetchAiConfig();
+      const configured: boolean = cfg.llm_configured === true;
+      const paused: boolean = cfg.paused === true;
+      const ready: boolean = configured && !paused;
+      const prevSmart: boolean = this.smartMode;
+      this.aiKnown = true;
+      this.aiConfigured = configured;
+      this.aiPaused = paused;
+      this.smartMode = ready;
+      // 若从配置页刚配好 API 返回且已有搜索词，自动平滑升级重跑一次智能搜索
+      if (!prevSmart && ready && this.searched && this.keyword.trim().length > 0) {
+        this.runSmartSearch(this.keyword.trim());
+      } else if (prevSmart && !ready && this.searched && this.keyword.trim().length > 0) {
+        this.search(this.keyword.trim());
+      }
+    } catch (_err) {
+      // 老服务端或暂不可达时安全降级到旧版搜索
+      this.aiKnown = true;
+      this.aiConfigured = false;
+      this.aiPaused = false;
+      this.smartMode = false;
+    }
+  }
+
+  private async probeVisionOnboard(): Promise<void> {
+    try {
+      const raw: string = await httpGet(`${Store.I.user}/api/user/vision/engine`, Store.I.token);
+      const obj = JSON.parse(raw) as Record<string, Object>;
+      this.veNeedOnboard = obj.need_onboarding === true;
+      const hw = obj.hardware as Record<string, Object> | undefined;
+      if (hw !== undefined && hw !== null) {
+        this.veTierLabel = hw.best_tier_label !== undefined ? String(hw.best_tier_label) : '';
+      }
+    } catch (_e) {
+      // ignore
+    }
+  }
+
+  private async dismissVisionOnboard(): Promise<void> {
+    this.veNeedOnboard = false;
+    try {
+      await httpPost(`${Store.I.user}/api/user/vision/engine/onboard-dismiss`, Store.I.token, '{}', 8000);
+    } catch (_e) {
+      // ignore
+    }
+  }
+
+  private openAiSetup(): void {
+    router.pushUrl({ url: this.aiConfigured && this.aiPaused ? 'pages/SettingsAiPage' : 'pages/AiApiConfigPage' });
   }
 
   /** 服务端认不认「拼音 / 繁简 / qmode」这套：版本号未知时一律当不认。 */
@@ -735,63 +1094,90 @@ struct SearchPage {
       this.ents = [];
       this.searched = false;
       this.relaxed = false;
+      this.loading = false;
+      this.searchError = '';
       return;
     }
     this.seq++;
     const mine: number = this.seq;
     this.loading = true;
+    this.smartLoading = false;
+    this.searchError = '';
     this.relaxed = false;
     this.strictTotal = 0;
     const kinds: string[] = this.entKinds();
     try {
-      if (this.filmOn()) {
-        const first: BrowseHit = await this.fetchBrowse(query, false);
-        if (mine !== this.seq) {
-          return;
-        }
+      const filmTask: Promise<BrowseHit | undefined> = this.filmOn()
+        ? this.fetchBrowse(query, false)
+        : Promise.resolve(undefined);
+      const entTask: Promise<SuggestItem[]> = kinds.length > 0
+        ? httpGet(
+            `${Store.I.user}/api/user/suggest?q=${encodeURIComponent(query)}&types=${kinds.join(',')}&per=8`,
+            Store.I.token
+          ).then((raw: string) => safeSuggestResult(JSON.parse(raw) as SuggestResult).items)
+          .catch((err: BusinessError) => {
+            console.error(`[amane] search ents: ${err.code} ${err.message}`);
+            return [];
+          })
+        : Promise.resolve([]);
+
+      const first: BrowseHit | undefined = await filmTask;
+      if (mine !== this.seq) {
+        return;
+      }
+      if (first !== undefined) {
         this.items = first.items;
         this.total = first.total;
-        // 单词查询的 AND 与 OR 完全等价，放宽一次纯属多发一个请求
+        // 单词查询或已精确命中番号时，不放宽成 OR（避免 GHMT-36 放宽出两百部无关片）
         const worth: boolean = !forceStrict && tokenCount(query) >= 2
+          && !(isCodeLike(query) && first.total >= 1)
           && first.total < RELAX_UNDER && this.searchPlus();
         if (worth) {
-          const wide: BrowseHit = await this.fetchBrowse(query, true);
-          if (mine !== this.seq) {
-            return;
-          }
-          if (wide.total > first.total) {
-            this.items = wide.items;
-            this.total = wide.total;
-            this.relaxed = true;
-            this.strictTotal = first.total;
+          try {
+            const wide: BrowseHit = await this.fetchBrowse(query, true);
+            if (mine !== this.seq) {
+              return;
+            }
+            if (wide.total > first.total) {
+              this.items = wide.items;
+              this.total = wide.total;
+              this.relaxed = true;
+              this.strictTotal = first.total;
+            }
+          } catch (errWide) {
+            const ew = errWide as BusinessError;
+            console.info(`[amane] search relax: ${ew.code} ${ew.message}`);
           }
         }
       } else {
         this.items = [];
         this.total = 0;
       }
-      if (kinds.length > 0) {
-        const url: string = `${Store.I.user}/api/user/suggest?q=${encodeURIComponent(query)}`
-          + `&types=${kinds.join(',')}&per=8`;
-        const raw: string = await httpGet(url, Store.I.token);
-        if (mine !== this.seq) {
-          return;
-        }
-        this.ents = safeSuggestResult(JSON.parse(raw) as SuggestResult).items;
+
+      const entList: SuggestItem[] = await entTask;
+      if (mine !== this.seq) {
+        return;
+      }
+      this.ents = entList;
+      this.searched = true;
+      // 有结果才值得问「是不是还漏了谁」：一条都没有的情况走「待处理」那条线
+      if (this.total > 0 && this.filmOn()) {
+        this.probeNear(query);
       } else {
-        this.ents = [];
+        this.nearRows = [];
       }
     } catch (err) {
+      if (mine !== this.seq) {
+        return;
+      }
       const e = err as BusinessError;
       console.error(`[amane] search: ${e.code} ${e.message}`);
-    }
-    this.loading = false;
-    this.searched = true;
-    // 有结果才值得问「是不是还漏了谁」：一条都没有的情况走「待处理」那条线
-    if (this.total > 0 && this.filmOn()) {
-      this.probeNear(query);
-    } else {
-      this.nearRows = [];
+      this.searchError = `搜索请求失败（${e.code !== undefined ? e.code : '网络超时'}），点重试再试一次`;
+      this.searched = true;
+    } finally {
+      if (mine === this.seq) {
+        this.loading = false;
+      }
     }
   }
 
@@ -806,7 +1192,291 @@ struct SearchPage {
       return;
     }
     this.recordHistory(q);
+    if (this.smartMode) {
+      this.runSmartSearch(q);
+      return;
+    }
     this.search(q);
+  }
+
+  private reportSmartFeedback(mid: number): void {
+    const q: string = this.keyword.trim();
+    if (q.length === 0 || mid <= 0) {
+      return;
+    }
+    httpPost(`${Store.I.user}/api/user/search/feedback`, Store.I.token,
+      JSON.stringify({ q: q, metadata_id: mid }), 4000).catch(() => {});
+  }
+
+  private hasSmartRichCards(): boolean {
+    for (let i = 0; i < this.smartMovies.length; i++) {
+      const m: SmartMovieItem = this.smartMovies[i];
+      if ((m.match_reasons !== undefined && m.match_reasons.length > 0 && m.match_reasons[0].length > 0)
+        || m.matched_chapter !== undefined) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  private smartVisibleMovieCount(): number {
+    const exLen: number = this.smartExactMovies().length;
+    if (exLen === 0 || exLen < 8 || this.showPartial) {
+      return this.smartMovies.length;
+    }
+    return exLen;
+  }
+
+  @Builder
+  SmartRichMovieCard(m: SmartMovieItem) {
+    Row({ space: 11 }) {
+      Image(Store.I.img(m.poster.length > 0 ? m.poster : m.fanart))
+        .width(74)
+        .height(104)
+        .objectFit(ImageFit.Cover)
+        .borderRadius(9)
+        .backgroundColor(Theme.CARD_HI)
+      Column({ space: 5 }) {
+        Row({ space: 6 }) {
+          Text(m.number)
+            .fontSize(12)
+            .fontWeight(FontWeight.Bold)
+            .fontColor(Theme.ACCENT_INK)
+            .fontFeature('"tnum" 1')
+          if (m.studio.length > 0) {
+            Text(m.studio)
+              .fontSize(10)
+              .fontColor(Theme.TEXT_FAINT)
+              .maxLines(1)
+              .textOverflow({ overflow: TextOverflow.Ellipsis })
+              .layoutWeight(1)
+          } else {
+            Blank()
+          }
+          if (m.score > 0) {
+            Text(m.score.toFixed(1))
+              .fontSize(10.5)
+              .fontWeight(FontWeight.Bold)
+              .fontColor(Theme.GOLD)
+              .fontFeature('"tnum" 1')
+          }
+        }
+        .width('100%')
+
+        Text(m.title)
+          .fontSize(12.5)
+          .fontWeight(FontWeight.Medium)
+          .fontColor(Theme.TEXT)
+          .maxLines(2)
+          .textOverflow({ overflow: TextOverflow.Ellipsis })
+          .lineHeight(17)
+          .width('100%')
+
+        if (m.match_reasons !== undefined && m.match_reasons.length > 0 && m.match_reasons[0].length > 0) {
+          Text(m.match_reasons[0])
+            .fontSize(11)
+            .fontColor('#D9A8E0FF')
+            .maxLines(1)
+            .textOverflow({ overflow: TextOverflow.Ellipsis })
+            .width('100%')
+        }
+
+        Row({ space: 6 }) {
+          if (m.matched_chapter !== undefined) {
+            Row({ space: 4 }) {
+              Text(`▶ ${formatMs(m.matched_chapter.start_ms)}`)
+                .fontSize(10)
+                .fontWeight(FontWeight.Bold)
+                .fontColor(Theme.ON_ACCENT)
+                .fontFeature('"tnum" 1')
+              Text(m.matched_chapter.title)
+                .fontSize(10)
+                .fontColor(Theme.ON_ACCENT)
+                .maxLines(1)
+                .textOverflow({ overflow: TextOverflow.Ellipsis })
+                .constraintSize({ maxWidth: 130 })
+            }
+            .padding({ left: 7, right: 8, top: 3, bottom: 3 })
+            .backgroundColor(Theme.ACCENT)
+            .borderRadius(7)
+            .onClick(() => {
+              if (m.matched_chapter !== undefined) {
+                this.jumpScene(m.id, m.matched_chapter.start_ms);
+              }
+            })
+          }
+          if (m.actors.length > 0) {
+            Text(m.actors.slice(0, 2).join(' · '))
+              .fontSize(10)
+              .fontColor(Theme.TEXT_FAINT)
+              .maxLines(1)
+              .textOverflow({ overflow: TextOverflow.Ellipsis })
+              .layoutWeight(1)
+          }
+        }
+        .width('100%')
+        .alignItems(VerticalAlign.Center)
+      }
+      .alignItems(HorizontalAlign.Start)
+      .layoutWeight(1)
+    }
+    .width('100%')
+    .padding(10)
+    .backgroundColor(Theme.CARD)
+    .borderRadius(12)
+    .border({ width: 0.6, color: '#1EFFFFFF' })
+    .onClick(() => {
+      this.reportSmartFeedback(m.id);
+      this.openDetail(m.id);
+    })
+  }
+
+  private smartExactMovies(): SmartMovieItem[] {
+    const out: SmartMovieItem[] = [];
+    for (let i = 0; i < this.smartMovies.length; i++) {
+      if (this.smartMovies[i].match_tier === 'exact') {
+        out.push(this.smartMovies[i]);
+      }
+    }
+    return out;
+  }
+
+  private smartPartialMovies(): SmartMovieItem[] {
+    const out: SmartMovieItem[] = [];
+    for (let i = 0; i < this.smartMovies.length; i++) {
+      if (this.smartMovies[i].match_tier !== 'exact') {
+        out.push(this.smartMovies[i]);
+      }
+    }
+    return out;
+  }
+
+  private openSmartEntity(ent: SmartEntityItem): void {
+    if (ent.kind === 'actor') {
+      const p: ActorNavParams = { id: ent.id, name: ent.name };
+      router.pushUrl({ url: 'ext/actors/ActorDetailPage', params: p });
+    } else if (ent.kind === 'gallery') {
+      const vp: SearchVisualParams = { channelId: ent.id };
+      router.pushUrl({ url: 'pages/VisualChannelsPage', params: vp });
+    } else if (ent.kind === 'trope') {
+      const pp: PlotTagPageParams = { tagId: ent.id, tagName: ent.name };
+      router.pushUrl({ url: 'pages/PlotTagPage', params: pp });
+    } else if (ent.kind === 'studio' || ent.kind === 'series') {
+      this.useHistory(ent.name);
+    }
+  }
+
+  private jumpScene(mid: number, startMs: number): void {
+    this.reportSmartFeedback(mid);
+    const dp: DetailParams = {
+      id: mid,
+      autoplay: true,
+      position: Math.max(0, Math.floor(startMs / 1000))
+    };
+    router.pushUrl({ url: 'pages/DetailPage', params: dp });
+  }
+
+  private smartEntitiesByKind(kind: string): SmartEntityItem[] {
+    const out: SmartEntityItem[] = [];
+    for (let i = 0; i < this.smartEntities.length; i++) {
+      if (this.smartEntities[i].kind === kind) {
+        out.push(this.smartEntities[i]);
+      }
+    }
+    return out;
+  }
+
+  private async runSmartSearch(q: string, resetDrops: boolean = true): Promise<void> {
+    const query: string = q.trim();
+    if (query.length === 0) {
+      this.smartLoading = false;
+      return;
+    }
+    this.seq++;
+    const mine: number = this.seq;
+    this.searched = true;
+    this.loading = false;
+    this.smartLoading = true;
+    this.smartTab = 'movies';
+    this.showPartial = false;
+    if (resetDrops) {
+      this.droppedChips = [];
+    }
+    this.searchError = '';
+    try {
+      const reqBody: SmartSearchBody = this.droppedChips.length > 0
+        ? { q: query, limit: 45, drop_chips: this.droppedChips }
+        : { q: query, limit: 45 };
+      const raw: string = await httpPost(`${Store.I.user}/api/user/search/smart`, Store.I.token,
+        JSON.stringify(reqBody), 24000);
+      if (mine !== this.seq) {
+        return;
+      }
+      const data = JSON.parse(raw) as SmartSearchResp;
+      this.smartMovies = Array.isArray(data.movies) ? data.movies : [];
+      this.smartStills = Array.isArray(data.stills) ? data.stills : [];
+      this.smartEntities = Array.isArray(data.entities) ? data.entities : [];
+      this.smartSuggestions = Array.isArray(data.suggestions) ? data.suggestions : [];
+      this.smartScenes = Array.isArray(data.scenes) ? data.scenes : [];
+      this.smartRelaxedReason = (data.relaxed_reason || '').trim();
+      const chips: string[] = [];
+      const objs: SmartChipObj[] = [];
+      if (data.parsed !== undefined) {
+        const ps: SmartParsedQuery = data.parsed;
+        if (ps.chip_objs !== undefined && ps.chip_objs.length > 0) {
+          for (let i = 0; i < ps.chip_objs.length; i++) {
+            objs.push(ps.chip_objs[i]);
+            chips.push(ps.chip_objs[i].label);
+          }
+        } else if (ps.chips !== undefined && ps.chips.length > 0) {
+          for (let i = 0; i < ps.chips.length; i++) {
+            chips.push(ps.chips[i]);
+            objs.push({ id: `c:${i}`, kind: 'tag', label: ps.chips[i], negated: false });
+          }
+        }
+      }
+      this.smartIntentChips = chips;
+      this.smartChipObjs = objs;
+    } catch (err) {
+      if (mine !== this.seq) {
+        return;
+      }
+      const e = err as BusinessError;
+      console.error(`[amane] smart search: ${e.code} ${e.message}`);
+      this.smartMovies = [];
+      this.smartStills = [];
+      this.smartEntities = [];
+      this.smartSuggestions = [];
+      this.smartScenes = [];
+      this.smartChipObjs = [];
+      this.smartRelaxedReason = '';
+      this.searchError = `搜索请求失败（${e.code !== undefined ? e.code : '网络超时'}），请点重试`;
+    } finally {
+      if (mine === this.seq) {
+        this.smartLoading = false;
+      }
+    }
+  }
+
+  private dropSmartChip(chipId: string): void {
+    if (this.smartLoading || chipId.length === 0) {
+      return;
+    }
+    if (this.droppedChips.indexOf(chipId) >= 0) {
+      return;
+    }
+    const next: string[] = this.droppedChips.slice(0);
+    next.push(chipId);
+    this.droppedChips = next;
+    this.runSmartSearch(this.keyword, false);
+  }
+
+  private restoreSmartChips(): void {
+    if (this.smartLoading || this.droppedChips.length === 0) {
+      return;
+    }
+    this.droppedChips = [];
+    this.runSmartSearch(this.keyword, true);
   }
 
   /** 「改回严格」：重跑一次不带 qmode 的搜索，提示条随之消失。 */
@@ -1460,27 +2130,126 @@ struct SearchPage {
         .width('100%')
       }
 
-      Column({ space: 6 }) {
-        Text('⌕')
-          .fontSize(28)
-          .fontColor(Theme.TEXT_FAINT)
-        Text('输入即联想：影片 / 演员 / 导演 / 标签 / 系列 / 制片商')
-          .fontSize(11)
-          .fontColor(Theme.TEXT_FAINT)
-          .textAlign(TextAlign.Center)
-        Text('上面的「范围」决定这一次搜哪几类')
-          .fontSize(11)
-          .fontColor(Theme.TEXT_FAINT)
-        // 只在服务端真认这套检索增强时才说：老服务端上写了等于骗人
-        if (this.searchPlus()) {
-          Text('可输拼音首字母（如 ntr）或繁体，空格分词')
-            .fontSize(11)
+      if (this.smartMode) {
+        Column({ space: 12 }) {
+          Row({ space: 6 }) {
+            Text('试试这样搜')
+              .fontSize(12)
+              .fontWeight(FontWeight.Medium)
+              .fontColor(Theme.TEXT_DIM)
+            Blank()
+            Text('多词默认同时满足')
+              .fontSize(10.5)
+              .fontColor(Theme.TEXT_FAINT)
+          }
+          .width('100%')
+
+          ForEach(SMART_GUIDE_GROUPS, (grp: SmartGuideGroup) => {
+            Row({ space: 8 }) {
+              Text(grp.label)
+                .fontSize(10.5)
+                .fontColor(Theme.ACCENT_INK)
+                .padding({ left: 7, right: 7, top: 3, bottom: 3 })
+                .backgroundColor(Theme.accentAlpha(0.14))
+                .borderRadius(8)
+                .margin({ top: 3 })
+              Flex({ wrap: FlexWrap.Wrap }) {
+                ForEach(grp.items, (ex: string) => {
+                  Text(ex)
+                    .fontSize(12)
+                    .fontColor(Theme.TEXT)
+                    .padding({ left: 11, right: 11, top: 5.5, bottom: 5.5 })
+                    .backgroundColor(Theme.CARD)
+                    .border({ width: 0.5, color: '#22FFFFFF' })
+                    .borderRadius(13)
+                    .margin({ right: 7, bottom: 7 })
+                    .onClick(() => {
+                      this.useHistory(ex);
+                    })
+                }, (ex: string) => `sex-${grp.label}-${ex}`)
+              }
+              .layoutWeight(1)
+            }
+            .width('100%')
+            .alignItems(VerticalAlign.Top)
+          }, (grp: SmartGuideGroup) => `sgrp-${grp.label}`)
+
+          Text('支持演员中文别名、实拍年龄、罩杯身高、年份字幕、剧情台词与「不要/排除」过滤')
+            .fontSize(10.5)
             .fontColor(Theme.TEXT_FAINT)
-            .textAlign(TextAlign.Center)
+            .lineHeight(16)
+            .width('100%')
             .padding({ top: 2 })
         }
+        .width('100%')
+        .padding({ top: 4 })
+      } else if (this.aiKnown) {
+        // 未配置大模型 API 或已暂停：旧版基础搜索下提供克制的升级引导卡
+        Column({ space: 10 }) {
+          Row({ space: 11 }) {
+            Stack() {
+              SymbolGlyph($r('sys.symbol.wand_and_stars'))
+                .fontSize(17)
+                .fontColor(['#E9D5FF'])
+            }
+            .width(38)
+            .height(38)
+            .borderRadius(12)
+            .linearGradient({
+              angle: 135,
+              colors: [[Theme.ACCENT, 0.0], ['#8B5CF6', 1.0]]
+            })
+
+            Column({ space: 3 }) {
+              Text(this.aiConfigured && this.aiPaused ? 'AI 智能搜索已暂停' : '配置 AI 接口，升级语义搜片')
+                .fontSize(13.5)
+                .fontWeight(FontWeight.Bold)
+                .fontColor(Theme.TEXT)
+              Text(this.aiConfigured && this.aiPaused
+                ? '当前已自动回落为基础搜索，恢复运行后可继续使用自然语言搜片'
+                : '当前使用基础关键词搜索；前往「我的 → AI 接口配置」填写 API 即可解锁自然语言找片、剧照搜图与剧情桥段直达')
+                .fontSize(11)
+                .fontColor(Theme.TEXT_DIM)
+                .lineHeight(16)
+            }
+            .alignItems(HorizontalAlign.Start)
+            .layoutWeight(1)
+          }
+          .width('100%')
+          .alignItems(VerticalAlign.Top)
+
+          Row({ space: 8 }) {
+            Text(this.aiConfigured && this.aiPaused ? '去恢复运行 ›' : '去配置 AI 接口 ›')
+              .fontSize(12)
+              .fontWeight(FontWeight.Medium)
+              .fontColor('#FFFFFF')
+              .padding({ left: 13, right: 13, top: 7, bottom: 7 })
+              .linearGradient({
+                angle: 125,
+                colors: [[Theme.ACCENT, 0.0], ['#8B5CF6', 1.0]]
+              })
+              .borderRadius(14)
+              .onClick(() => {
+                this.openAiSetup();
+              })
+            Text('支持任意 OpenAI 兼容接口')
+              .fontSize(10.5)
+              .fontColor(Theme.TEXT_FAINT)
+          }
+          .width('100%')
+          .alignItems(VerticalAlign.Center)
+        }
+        .width('100%')
+        .padding(14)
+        .backgroundColor(Theme.CARD)
+        .linearGradient({
+          angle: 135,
+          colors: [[Theme.accentAlpha(0.12), 0.0], ['#00000000', 0.72]]
+        })
+        .borderRadius(16)
+        .border({ width: 0.75, color: Theme.inkAlpha(0.28) })
+        .margin({ top: 4 })
       }
-      .width('100%')
     }
     .width('100%')
     .layoutWeight(1)
@@ -1587,6 +2356,65 @@ struct SearchPage {
   @Builder
   Results() {
     Column() {
+      if (this.searchError.length > 0) {
+        Row({ space: 8 }) {
+          Text(this.searchError)
+            .fontSize(11)
+            .fontColor('#FFB74D')
+            .layoutWeight(1)
+          Text('重试')
+            .fontSize(11)
+            .fontWeight(FontWeight.Medium)
+            .fontColor(Theme.ACCENT_INK)
+            .padding({ left: 8, right: 8, top: 3, bottom: 3 })
+            .backgroundColor(Theme.accentAlpha(0.18))
+            .borderRadius(8)
+            .onClick(() => {
+              this.commitSearch();
+            })
+        }
+        .width('100%')
+        .padding({ left: 10, right: 10, top: 7, bottom: 7 })
+        .backgroundColor('#24FFB74D')
+        .borderRadius(8)
+        .margin({ left: Theme.PAGE_PAD, right: Theme.PAGE_PAD, bottom: 8 })
+      }
+      if (!this.smartMode && this.aiKnown && !this.aiBannerDismissed) {
+        Row({ space: 8 }) {
+          SymbolGlyph($r('sys.symbol.wand_and_stars'))
+            .fontSize(13)
+            .fontColor([Theme.ACCENT_INK])
+          Text(this.aiConfigured && this.aiPaused
+            ? '基础搜索模式 · AI 已暂停'
+            : '基础搜索模式 · 配置 AI API 解锁语义搜片')
+            .fontSize(11)
+            .fontColor(Theme.TEXT_DIM)
+            .maxLines(1)
+            .textOverflow({ overflow: TextOverflow.Ellipsis })
+            .layoutWeight(1)
+          Text(this.aiConfigured && this.aiPaused ? '去恢复 ›' : '去配置 ›')
+            .fontSize(11)
+            .fontWeight(FontWeight.Medium)
+            .fontColor(Theme.ACCENT_INK)
+            .onClick(() => {
+              this.openAiSetup();
+            })
+          Text('✕')
+            .fontSize(10)
+            .fontColor(Theme.TEXT_FAINT)
+            .padding({ left: 4, right: 2, top: 2, bottom: 2 })
+            .onClick(() => {
+              this.aiBannerDismissed = true;
+            })
+        }
+        .width('100%')
+        .padding({ left: 10, right: 10, top: 7, bottom: 7 })
+        .backgroundColor(Theme.accentAlpha(0.12))
+        .border({ width: 0.6, color: Theme.inkAlpha(0.26) })
+        .borderRadius(10)
+        .margin({ left: Theme.PAGE_PAD, right: Theme.PAGE_PAD, bottom: 8 })
+        .alignItems(VerticalAlign.Center)
+      }
       if (this.relaxed) {
         this.RelaxBar()
       }
@@ -1679,7 +2507,12 @@ struct SearchPage {
           router.back();
           }
         })
-        TextInput({ text: this.keyword, placeholder: '搜番号 / 标题 / 演员 / 标签…' })
+        TextInput({
+          text: this.keyword,
+          placeholder: this.smartMode
+            ? '搜演员、条件组合或剧情（如：学生制服 黑丝）'
+            : '搜番号、片名、演员或标签'
+        })
           .layoutWeight(1)
           .height(38)
           // 输入框也走内容区兜底配方：模糊 + 12% 白 + 发丝亮边（原来是实色 Theme.CARD 块）
@@ -1703,17 +2536,27 @@ struct SearchPage {
           .onSubmit(() => {
             this.commitSearch();
           })
-        GlassCapsule({
-          label: '搜索',
-          active: true,
-          fs: 12,
-          padH: 11,
-          padV: 7,
-          radius: 12,
-          onTap: () => {
-            this.commitSearch();
-          }
-        })
+        if (this.smartMode) {
+          SmartSearchCapsule({
+            busy: this.smartLoading,
+            onTap: () => {
+              this.commitSearch();
+            }
+          })
+        } else {
+          Text('搜索')
+            .fontSize(13)
+            .fontWeight(FontWeight.Medium)
+            .fontColor(Theme.ON_ACCENT)
+            .textAlign(TextAlign.Center)
+            .width(62)
+            .height(38)
+            .backgroundColor(Theme.ACCENT)
+            .borderRadius(19)
+            .onClick(() => {
+              this.commitSearch();
+            })
+        }
       }
       .height(46)
       .alignItems(VerticalAlign.Center)
@@ -1748,6 +2591,8 @@ struct SearchPage {
   /** 真·全屏（七十二改）：窗口铺到系统栏后面；离开本页不关，见 common/PageFullscreen。 */
   onPageShow(): void {
     setPageFullScreen(getContext(this), true);
+    this.probeAiConfig();
+    this.probeVisionOnboard();
   }
 
   build() {
@@ -1759,11 +2604,50 @@ struct SearchPage {
   // 六十改：让出浮层标题栏的高度
   Blank().height(this.barH())
 
+        // 极简结果分段栏：影片 | 剧照 | 桥段（一眼看懂每个页签的来源）
+        if (this.searched) {
+          Row({ space: 8 }) {
+            if (this.smartMode) {
+              Row({ space: 2 }) {
+                ForEach(['movies', 'stills', 'scenes'], (tb: string) => {
+                  if (tb !== 'scenes' || this.smartScenes.length > 0) {
+                    Text(tb === 'movies'
+                      ? `影片 ${this.smartVisibleMovieCount()}`
+                      : (tb === 'stills' ? `剧照 ${this.smartStills.length}` : `桥段 ${this.smartScenes.length}`))
+                      .fontSize(12)
+                      .fontWeight(this.smartTab === tb ? FontWeight.Bold : FontWeight.Medium)
+                      .fontColor(this.smartTab === tb ? '#FFFFFF' : '#99FFFFFF')
+                      .padding({ left: 11, right: 11, top: 5.5, bottom: 5.5 })
+                      .backgroundColor(this.smartTab === tb ? Theme.accentAlpha(0.32) : Color.Transparent)
+                      .border({
+                        width: this.smartTab === tb ? 0.6 : 0,
+                        color: this.smartTab === tb ? Theme.inkAlpha(0.50) : Color.Transparent
+                      })
+                      .borderRadius(12)
+                      .onClick(() => { this.smartTab = tb; })
+                  }
+                }, (tb: string) => `stab-${tb}-${this.smartTab}-${this.smartMovies.length}-${this.smartStills.length}-${this.smartScenes.length}-${this.showPartial ? 1 : 0}`)
+              }
+              .padding(2.5)
+              .backgroundBlurStyle(BlurStyle.COMPONENT_THICK)
+              .backgroundColor('#14FFFFFF')
+              .border({ width: 0.5, color: '#24FFFFFF' })
+              .borderRadius(14)
+            }
+            Blank()
+          }
+          .width('100%')
+          .padding({ left: Theme.PAGE_PAD, right: Theme.PAGE_PAD, top: 6, bottom: 6 })
+          .alignItems(VerticalAlign.Center)
+        }
+
         // 搜索前先定范围：多选，勾什么搜什么
-        this.ScopeBar()
+        if (!this.smartMode) {
+          this.ScopeBar()
+        }
         // 结果工具条：与媒体库 / 分类墙 / 收藏同一件，只在有结果时出现
         // （联想态 / 空态没有可筛的东西，摆一条工具条只是占地方）
-        if (this.searched) {
+        if (this.searched && !this.smartMode) {
           this.FilterBar()
         }
 
@@ -1788,7 +2672,566 @@ struct SearchPage {
           .margin({ left: Theme.PAGE_PAD, right: Theme.PAGE_PAD, bottom: 8 })
         }
 
-        if (this.loading) {
+        // 顶部白盒可交互理解胶囊（点 × 立即剔除该条件重查，无需改字）
+        if (this.smartMode && this.searched && !this.smartLoading && (this.smartChipObjs.length > 0 || this.droppedChips.length > 0)) {
+          Scroll() {
+            Row({ space: 6 }) {
+              ForEach(this.smartChipObjs, (ch: SmartChipObj, idx: number) => {
+                Row({ space: 4 }) {
+                  Text(ch.label)
+                    .fontSize(10.5)
+                    .fontColor(ch.negated === true ? '#FFFF9E9E'
+                      : (ch.kind === 'visual' ? '#FFA8E0FF'
+                        : (ch.kind === 'story' ? '#FFFFD58A' : Theme.ACCENT_INK)))
+                  if (this.smartChipObjs.length > 1 || this.droppedChips.length > 0) {
+                    Text('✕')
+                      .fontSize(9)
+                      .fontColor(ch.negated === true ? '#CCFF9E9E' : '#99FFFFFF')
+                  }
+                }
+                .padding({ left: 9, right: 8, top: 4, bottom: 4 })
+                .backgroundColor(ch.negated === true ? '#28FF4F5E'
+                  : (ch.kind === 'visual' ? '#2438B6FF'
+                    : (ch.kind === 'story' ? '#24F5A623' : Theme.accentAlpha(0.15))))
+                .border({
+                  width: 0.55,
+                  color: ch.negated === true ? '#55FF6B78'
+                    : (ch.kind === 'visual' ? '#5558C4FF'
+                      : (ch.kind === 'story' ? '#55F5B841' : Theme.inkAlpha(0.35)))
+                })
+                .borderRadius(11)
+                .onClick(() => {
+                  if (this.smartChipObjs.length > 1 || this.droppedChips.length > 0) {
+                    this.dropSmartChip(ch.id);
+                  }
+                })
+              }, (ch: SmartChipObj, idx: number) => `sic-${idx}-${ch.id}-${ch.label}`)
+              if (this.droppedChips.length > 0) {
+                Text('还原')
+                  .fontSize(10.5)
+                  .fontColor(Theme.TEXT_DIM)
+                  .padding({ left: 8, right: 8, top: 4, bottom: 4 })
+                  .backgroundColor('#18FFFFFF')
+                  .borderRadius(11)
+                  .onClick(() => {
+                    this.restoreSmartChips();
+                  })
+              }
+            }
+            .padding({ left: Theme.PAGE_PAD, right: Theme.PAGE_PAD, bottom: 6 })
+          }
+          .scrollable(ScrollDirection.Horizontal)
+          .scrollBar(BarState.Off)
+          .width('100%')
+        }
+
+        if (this.smartMode && this.searched && !this.smartLoading && this.smartRelaxedReason.length > 0) {
+          Row({ space: 6 }) {
+            Text(this.smartRelaxedReason)
+              .fontSize(11)
+              .fontColor('#FFE0A3')
+              .layoutWeight(1)
+              .maxLines(1)
+              .textOverflow({ overflow: TextOverflow.Ellipsis })
+          }
+          .width('100%')
+          .padding({ left: 12, right: 12, top: 6, bottom: 6 })
+          .backgroundColor('#1FFFB74D')
+          .borderRadius(9)
+          .margin({ left: Theme.PAGE_PAD, right: Theme.PAGE_PAD, bottom: 6 })
+        }
+
+        if (this.smartMode && this.smartLoading) {
+          Column() {
+            LoadingProgress().width(26).height(26).color(Theme.ACCENT)
+          }
+          .width('100%')
+          .layoutWeight(1)
+          .justifyContent(FlexAlign.Center)
+        } else if (this.smartMode && this.searched) {
+          if (this.smartTab === 'movies') {
+            if (this.smartMovies.length === 0 && this.smartEntities.length === 0) {
+              this.EmptyHint('没有找到匹配内容', '换个词或放宽条件试试')
+            } else {
+              Scroll() {
+                Column({ space: 14 }) {
+                  // 1. 顶部清晰分层实体直达：演员大头像卡（置顶） + 相关桥段/画廊胶囊行（不喧宾夺主）
+                  if (this.smartEntitiesByKind('actor').length > 0) {
+                    Scroll() {
+                      Row({ space: 10 }) {
+                        ForEach(this.smartEntitiesByKind('actor'), (ent: SmartEntityItem) => {
+                          Row({ space: 10 }) {
+                            if (ent.cover.length > 0) {
+                              Image(Store.I.img(ent.cover))
+                                .width(46)
+                                .height(46)
+                                .objectFit(ImageFit.Cover)
+                                .borderRadius(23)
+                                .backgroundColor(Theme.CARD_HI)
+                            } else {
+                              Stack() {
+                                Text(ent.name.substring(0, 1))
+                                  .fontSize(15)
+                                  .fontWeight(FontWeight.Bold)
+                                  .fontColor(Theme.ACCENT_INK)
+                              }
+                              .width(46)
+                              .height(46)
+                              .borderRadius(23)
+                              .backgroundColor(Theme.accentAlpha(0.18))
+                            }
+                            Column({ space: 2 }) {
+                              Text(ent.name)
+                                .fontSize(14)
+                                .fontWeight(FontWeight.Bold)
+                                .fontColor(Theme.TEXT)
+                                .maxLines(1)
+                              if (ent.subtitle.length > 0) {
+                                Text(ent.subtitle)
+                                  .fontSize(10.5)
+                                  .fontColor(Theme.TEXT_FAINT)
+                                  .maxLines(1)
+                              }
+                            }
+                            .alignItems(HorizontalAlign.Start)
+                            Text('›')
+                              .fontSize(16)
+                              .fontColor(Theme.TEXT_FAINT)
+                          }
+                          .padding({ left: 10, right: 12, top: 8, bottom: 8 })
+                          .backgroundColor(Theme.CARD)
+                          .border({ width: 0.65, color: Theme.inkAlpha(0.38) })
+                          .borderRadius(14)
+                          .onClick(() => {
+                            this.openSmartEntity(ent);
+                          })
+                        }, (ent: SmartEntityItem) => `sact-${ent.id}`)
+                      }
+                      .padding({ left: Theme.PAGE_PAD, right: Theme.PAGE_PAD })
+                    }
+                    .scrollable(ScrollDirection.Horizontal)
+                    .scrollBar(BarState.Off)
+                    .width('100%')
+                  }
+
+                  if (this.smartEntitiesByKind('trope').length > 0 || this.smartEntitiesByKind('gallery').length > 0
+                    || this.smartEntitiesByKind('studio').length > 0 || this.smartEntitiesByKind('series').length > 0) {
+                    Scroll() {
+                      Row({ space: 8 }) {
+                        ForEach(this.smartEntitiesByKind('studio').concat(this.smartEntitiesByKind('series')), (ent: SmartEntityItem) => {
+                          Row({ space: 5 }) {
+                            Text(ent.name)
+                              .fontSize(12)
+                              .fontWeight(FontWeight.Medium)
+                              .fontColor(Theme.TEXT)
+                            if (ent.subtitle.length > 0) {
+                              Text(ent.subtitle)
+                                .fontSize(10)
+                                .fontColor(Theme.TEXT_FAINT)
+                            }
+                          }
+                          .padding({ left: 10, right: 10, top: 6, bottom: 6 })
+                          .backgroundColor(Theme.CARD)
+                          .border({ width: 0.5, color: '#28FFFFFF' })
+                          .borderRadius(12)
+                          .onClick(() => {
+                            this.openSmartEntity(ent);
+                          })
+                        }, (ent: SmartEntityItem) => `sst-${ent.kind}-${ent.name}`)
+
+                        ForEach(this.smartEntitiesByKind('trope'), (ent: SmartEntityItem) => {
+                          Row({ space: 5 }) {
+                            Text(`# ${ent.name}`)
+                              .fontSize(12)
+                              .fontWeight(FontWeight.Medium)
+                              .fontColor(Theme.ACCENT_INK)
+                            if (ent.subtitle.length > 0) {
+                              Text(ent.subtitle)
+                                .fontSize(10)
+                                .fontColor(Theme.TEXT_FAINT)
+                            }
+                          }
+                          .padding({ left: 10, right: 10, top: 6, bottom: 6 })
+                          .backgroundColor(Theme.accentAlpha(0.12))
+                          .border({ width: 0.5, color: Theme.inkAlpha(0.30) })
+                          .borderRadius(12)
+                          .onClick(() => {
+                            this.openSmartEntity(ent);
+                          })
+                        }, (ent: SmartEntityItem) => `strp-${ent.id}`)
+
+                        ForEach(this.smartEntitiesByKind('gallery'), (ent: SmartEntityItem) => {
+                          Row({ space: 7 }) {
+                            if (ent.cover.length > 0) {
+                              Image(Store.I.img(ent.cover))
+                                .width(34)
+                                .height(22)
+                                .objectFit(ImageFit.Cover)
+                                .borderRadius(5)
+                            }
+                            Text(ent.name)
+                              .fontSize(12)
+                              .fontWeight(FontWeight.Medium)
+                              .fontColor(Theme.TEXT)
+                            Text('画廊 ›')
+                              .fontSize(10)
+                              .fontColor(Theme.TEXT_FAINT)
+                          }
+                          .padding({ left: 6, right: 10, top: 4.5, bottom: 4.5 })
+                          .backgroundColor(Theme.CARD)
+                          .border({ width: 0.5, color: '#24FFFFFF' })
+                          .borderRadius(12)
+                          .onClick(() => {
+                            this.openSmartEntity(ent);
+                          })
+                        }, (ent: SmartEntityItem) => `sgal-${ent.id}`)
+                      }
+                      .padding({ left: Theme.PAGE_PAD, right: Theme.PAGE_PAD })
+                    }
+                    .scrollable(ScrollDirection.Horizontal)
+                    .scrollBar(BarState.Off)
+                    .width('100%')
+                  }
+
+                  // 2. 主结果区：自然语言带命中依据时用宽敞横卡（理由与 ▶ 章节直跳一目了然），经典/结构化搜索保持紧凑 3 列海报墙
+                  if (this.smartExactMovies().length > 0) {
+                    if (this.hasSmartRichCards()) {
+                      Column({ space: 9 }) {
+                        ForEach(this.smartExactMovies(), (m: SmartMovieItem) => {
+                          this.SmartRichMovieCard(m)
+                        }, (m: SmartMovieItem) => `smve-r-${m.id}`)
+                      }
+                      .width('100%')
+                      .padding({ left: Theme.PAGE_PAD, right: Theme.PAGE_PAD })
+                    } else {
+                      Flex({ wrap: FlexWrap.Wrap, justifyContent: FlexAlign.Start }) {
+                        ForEach(this.smartExactMovies(), (m: SmartMovieItem) => {
+                          Column({ space: 4 }) {
+                            PosterCard({
+                              item: m,
+                              cardWidth: 106,
+                              showTitle: true,
+                              onTap: () => {
+                                this.reportSmartFeedback(m.id);
+                                this.openDetail(m.id);
+                              }
+                            })
+                          }
+                          .margin({ right: 8, bottom: 12 })
+                        }, (m: SmartMovieItem) => `smve-${m.id}`)
+                      }
+                      .width('100%')
+                      .padding({ left: Theme.PAGE_PAD, right: 6 })
+                    }
+                  }
+
+                  // 3. 相关推荐：精确命中不足 8 部时直接铺开减少点击，≥ 8 部时提供轻折叠入口
+                  if (this.smartPartialMovies().length > 0) {
+                    Column({ space: 10 }) {
+                      if (this.smartExactMovies().length >= 8) {
+                        Row({ space: 6 }) {
+                          Text(this.showPartial
+                            ? `收起相关推荐（${this.smartPartialMovies().length} 部）`
+                            : `更多相关推荐（${this.smartPartialMovies().length} 部）`)
+                            .fontSize(12)
+                            .fontColor(Theme.TEXT_DIM)
+                          Text(this.showPartial ? '▴' : '▾')
+                            .fontSize(11)
+                            .fontColor(Theme.TEXT_FAINT)
+                        }
+                        .padding({ left: 14, right: 14, top: 8, bottom: 8 })
+                        .backgroundColor(Theme.CARD)
+                        .border({ width: 0.5, color: '#22FFFFFF' })
+                        .borderRadius(14)
+                        .margin({ left: Theme.PAGE_PAD, top: 4 })
+                        .onClick(() => {
+                          this.showPartial = !this.showPartial;
+                        })
+                      } else if (this.smartExactMovies().length > 0) {
+                        Row({ space: 8 }) {
+                          Text(`相关推荐 · ${this.smartPartialMovies().length}`)
+                            .fontSize(12)
+                            .fontWeight(FontWeight.Medium)
+                            .fontColor(Theme.TEXT_FAINT)
+                          Divider().color('#1AFFFFFF').layoutWeight(1)
+                        }
+                        .width('100%')
+                        .padding({ left: Theme.PAGE_PAD, right: Theme.PAGE_PAD, top: 4 })
+                      }
+                      if (this.smartExactMovies().length < 8 || this.showPartial) {
+                        if (this.hasSmartRichCards()) {
+                          Column({ space: 9 }) {
+                            ForEach(this.smartPartialMovies(), (m: SmartMovieItem) => {
+                              this.SmartRichMovieCard(m)
+                            }, (m: SmartMovieItem) => `smvp-r-${m.id}`)
+                          }
+                          .width('100%')
+                          .padding({ left: Theme.PAGE_PAD, right: Theme.PAGE_PAD })
+                        } else {
+                          Flex({ wrap: FlexWrap.Wrap, justifyContent: FlexAlign.Start }) {
+                            ForEach(this.smartPartialMovies(), (m: SmartMovieItem) => {
+                              Column() {
+                                PosterCard({
+                                  item: m,
+                                  cardWidth: 106,
+                                  showTitle: true,
+                                  onTap: () => {
+                                    this.reportSmartFeedback(m.id);
+                                    this.openDetail(m.id);
+                                  }
+                                })
+                              }
+                              .margin({ right: 8, bottom: 12 })
+                            }, (m: SmartMovieItem) => `smvp-${m.id}`)
+                          }
+                          .width('100%')
+                          .padding({ left: Theme.PAGE_PAD, right: 6 })
+                        }
+                      }
+                    }
+                    .width('100%')
+                    .alignItems(HorizontalAlign.Start)
+                  }
+
+                  // 4. 底部继续探索：联想 5 条完整自然语言句子（取代零散标签）
+                  if (this.smartSuggestions.length > 0) {
+                    Column({ space: 8 }) {
+                      Row({ space: 6 }) {
+                        SymbolGlyph($r('sys.symbol.wand_and_stars'))
+                          .fontSize(12)
+                          .fontColor([Theme.ACCENT_INK])
+                        Text('继续探索')
+                          .fontSize(12.5)
+                          .fontWeight(FontWeight.Bold)
+                          .fontColor(Theme.TEXT_DIM)
+                      }
+                      .padding({ left: Theme.PAGE_PAD, right: Theme.PAGE_PAD })
+                      .width('100%')
+                      .alignItems(VerticalAlign.Center)
+
+                      Column({ space: 7 }) {
+                        ForEach(this.smartSuggestions.slice(0, 5), (sug: SmartSuggestionItem, si: number) => {
+                          Row({ space: 10 }) {
+                            SymbolGlyph($r('sys.symbol.magnifyingglass'))
+                              .fontSize(13)
+                              .fontColor([Theme.ACCENT_INK])
+                            Text(sug.label)
+                              .fontSize(13)
+                              .fontColor(Theme.TEXT)
+                              .lineHeight(18)
+                              .maxLines(2)
+                              .textOverflow({ overflow: TextOverflow.Ellipsis })
+                              .layoutWeight(1)
+                            Text('↗')
+                              .fontSize(13)
+                              .fontColor(Theme.TEXT_FAINT)
+                          }
+                          .width('100%')
+                          .padding({ left: 12, right: 12, top: 10, bottom: 10 })
+                          .backgroundColor(Theme.CARD)
+                          .border({ width: 0.6, color: '#20FFFFFF' })
+                          .borderRadius(12)
+                          .alignItems(VerticalAlign.Center)
+                          .onClick(() => {
+                            if (sug.query.length > 0) {
+                              this.useHistory(sug.query);
+                            }
+                          })
+                        }, (sug: SmartSuggestionItem, si: number) => `ssug-${si}-${sug.label}`)
+                      }
+                      .width('100%')
+                      .padding({ left: Theme.PAGE_PAD, right: Theme.PAGE_PAD })
+                    }
+                    .width('100%')
+                    .padding({ top: 8 })
+                  }
+
+                  Blank().height(28)
+                }
+                .width('100%')
+              }
+              .layoutWeight(1)
+              .scrollBar(BarState.Off)
+            }
+          } else if (this.smartTab === 'scenes') {
+            if (this.smartScenes.length === 0) {
+              this.EmptyHint('暂无匹配桥段', '')
+            } else {
+              List({ space: 10 }) {
+                ForEach(this.smartScenes, (sc: SmartSceneItem, idx: number) => {
+                  ListItem() {
+                    Row({ space: 10 }) {
+                      Stack({ alignContent: Alignment.BottomStart }) {
+                        Image(Store.I.img(sc.thumb))
+                          .width(132)
+                          .height(78)
+                          .objectFit(ImageFit.Cover)
+                          .borderRadius(9)
+                          .backgroundColor(Theme.CARD_HI)
+                        Row({ space: 3 }) {
+                          SymbolGlyph($r('sys.symbol.play_fill'))
+                            .fontSize(8.5)
+                            .fontColor([Theme.ON_ACCENT])
+                          Text(formatMs(sc.start_ms))
+                            .fontSize(9.5)
+                            .fontWeight(FontWeight.Bold)
+                            .fontColor(Theme.ON_ACCENT)
+                            .fontFeature('"tnum" 1')
+                        }
+                        .padding({ left: 6, right: 6, top: 2.5, bottom: 2.5 })
+                        .backgroundColor(Theme.ACCENT)
+                        .borderRadius(6)
+                        .margin({ left: 6, bottom: 6 })
+                      }
+                      .width(132)
+                      .height(78)
+                      Column({ space: 4 }) {
+                        Text(sc.chapter_title)
+                          .fontSize(13)
+                          .fontWeight(FontWeight.Bold)
+                          .fontColor(Theme.TEXT)
+                          .maxLines(1)
+                          .textOverflow({ overflow: TextOverflow.Ellipsis })
+                        if (sc.quote_text.length > 0) {
+                          Text(`“${sc.quote_text}”`)
+                            .fontSize(11)
+                            .fontColor(Theme.TEXT_DIM)
+                            .maxLines(2)
+                            .textOverflow({ overflow: TextOverflow.Ellipsis })
+                        }
+                        Row({ space: 6 }) {
+                          Text(sc.number)
+                            .fontSize(10)
+                            .fontColor(Theme.TEXT_FAINT)
+                          if (sc.plot_tags !== undefined && sc.plot_tags.length > 0) {
+                            ForEach(sc.plot_tags.slice(0, 2), (pt: string, pIdx: number) => {
+                              Text(`#${pt}`)
+                                .fontSize(9.5)
+                                .fontColor('#FFFFD58A')
+                                .padding({ left: 5, right: 5, top: 1.5, bottom: 1.5 })
+                                .backgroundColor('#1FF5A623')
+                                .borderRadius(5)
+                            }, (pt: string, pIdx: number) => `scpt-${idx}-${pIdx}-${pt}`)
+                          }
+                        }
+                      }
+                      .alignItems(HorizontalAlign.Start)
+                      .layoutWeight(1)
+                    }
+                    .width('100%')
+                    .padding(9)
+                    .backgroundColor(Theme.CARD)
+                    .borderRadius(12)
+                    .border({ width: 0.6, color: '#20FFFFFF' })
+                    .onClick(() => {
+                      this.jumpScene(sc.metadata_id, sc.start_ms);
+                    })
+                  }
+                }, (sc: SmartSceneItem, idx: number) => `ssc-${sc.metadata_id}-${sc.chapter_idx}-${idx}`)
+              }
+              .width('100%')
+              .layoutWeight(1)
+              .padding({ left: Theme.PAGE_PAD, right: Theme.PAGE_PAD, bottom: 28 })
+              .scrollBar(BarState.Off)
+            }
+          } else {
+            Column({ space: 8 }) {
+              if (this.veNeedOnboard) {
+                Row({ space: 8 }) {
+                  SymbolGlyph($r('sys.symbol.wand_and_stars'))
+                    .fontSize(13)
+                    .fontColor([Theme.ACCENT_INK])
+                  Text(`当前轻量 64d 识图 · 支持升级 SigLIP 2${this.veTierLabel.length > 0 ? `（${this.veTierLabel}）` : ''}，约 765MB 可随时卸载`)
+                    .fontSize(10.5)
+                    .fontColor(Theme.TEXT_DIM)
+                    .maxLines(2)
+                    .textOverflow({ overflow: TextOverflow.Ellipsis })
+                    .layoutWeight(1)
+                  Text('去决定 ›')
+                    .fontSize(11)
+                    .fontWeight(FontWeight.Medium)
+                    .fontColor(Theme.ACCENT_INK)
+                    .onClick(() => {
+                      router.pushUrl({ url: 'pages/SettingsAiPage', params: { focus: 'vision' } });
+                    })
+                  Text('暂不')
+                    .fontSize(10.5)
+                    .fontColor(Theme.TEXT_FAINT)
+                    .onClick(() => {
+                      this.dismissVisionOnboard();
+                    })
+                }
+                .width('100%')
+                .padding({ left: 10, right: 10, top: 7, bottom: 7 })
+                .backgroundColor(Theme.accentAlpha(0.12))
+                .border({ width: 0.6, color: Theme.inkAlpha(0.28) })
+                .borderRadius(10)
+                .margin({ left: Theme.PAGE_PAD, right: Theme.PAGE_PAD })
+                .alignItems(VerticalAlign.Center)
+              }
+
+              if (this.smartStills.length === 0) {
+                this.EmptyHint('暂无匹配剧照', '')
+              } else {
+                Grid() {
+                  ForEach(this.smartStills, (st: SmartStillItem, sIdx: number) => {
+                    GridItem() {
+                      SmartStillTile({
+                        still: st,
+                        onTap: () => {
+                          this.reportSmartFeedback(st.metadata_id);
+                          this.openDetail(st.metadata_id);
+                        },
+                        onZoom: () => {
+                          const urls: string[] = [];
+                          const mids: number[] = [];
+                          const keys: string[] = [];
+                          const nums: string[] = [];
+                          for (let k = 0; k < this.smartStills.length; k++) {
+                            urls.push(this.smartStills[k].url);
+                            mids.push(this.smartStills[k].metadata_id);
+                            keys.push(this.smartStills[k].still_key);
+                            nums.push(this.smartStills[k].number);
+                          }
+                          router.pushUrl({
+                            url: 'pages/ImageViewerPage',
+                            params: {
+                              urls: urls,
+                              index: sIdx,
+                              title: '匹配剧照',
+                              metaIds: mids,
+                              stillKeys: keys,
+                              numbers: nums
+                            }
+                          });
+                        },
+                        onFindSimilar: () => {
+                          router.pushUrl({
+                            url: 'pages/VisualChannelsPage',
+                            params: {
+                              similarKey: st.still_key,
+                              similarUrl: st.url,
+                              similarMid: st.metadata_id,
+                              similarLabel: st.number
+                            }
+                          });
+                        }
+                      })
+                    }
+                  }, (st: SmartStillItem, sIdx: number) => `sst-${st.still_key}-${sIdx}`)
+                }
+                .columnsTemplate('1fr 1fr')
+                .columnsGap(10)
+                .rowsGap(10)
+                .padding({ left: Theme.PAGE_PAD, right: Theme.PAGE_PAD, bottom: 28 })
+                .layoutWeight(1)
+                .scrollBar(BarState.Off)
+              }
+            }
+            .width('100%')
+            .layoutWeight(1)
+          }
+        } else if (this.loading) {
           Column() {
             LoadingProgress()
               .width(26)

@@ -4,7 +4,8 @@ import { BusinessError } from '@kit.BasicServicesKit';
 import { fileIo } from '@kit.CoreFileKit';
 import { photoAccessHelper } from '@kit.MediaLibraryKit';
 import { util } from '@kit.ArkTS';
-import { httpGet, httpPost } from '../../common/Http';
+import { cachedBody, httpGet, httpPost } from '../../common/Http';
+import { cachePut } from '../../common/PageCache';
 import { Store } from '../../common/Store';
 import { Theme } from '../../common/Theme';
 import { rateColor, rateLabel, StarPick } from '../../common/RateStyle';
@@ -12,8 +13,11 @@ import { DetailParams, ItemDetail } from '../../common/Types';
 import { posterItem } from '../../common/Util';
 import { PosterCard } from '../../view/PosterCard';
 import { StillsWall } from '../../view/StillsWall';
+import { ContrastFlipCard, ContrastPair } from '../../view/ContrastFlipCard';
+import { Haptics } from '../../common/Haptics';
 import { GlassBack, GlassGlyph } from '../../view/GlassKit';
 import { safeDetail } from '../../common/Safe';
+import { BuildConfig } from '../../common/BuildConfig';
 import {
   ActorDetail, ActorMediaItem, ActorMediaList, ActorParams, ActorStill, ActorStillList,
   emptyActorDetail, safeActorDetail, safeActorMediaList, safeActorStills
@@ -32,6 +36,52 @@ interface FetchResult {
   note: string;
   items: string[];
   source: string;
+}
+
+interface WardrobeStill {
+  still_key: string;
+  url: string;
+  portrait_url?: string;
+  metadata_id: number;
+  number: string;
+  title: string;
+  score: number;
+}
+
+interface WardrobeOutfit {
+  name: string;
+  count: number;
+  film_count: number;
+  cover: string;
+  stills: WardrobeStill[];
+}
+
+interface WardrobeResp {
+  ok: boolean;
+  outfits: WardrobeOutfit[];
+}
+
+interface ActorSnsLink {
+  platform: string;
+  url: string;
+  handle: string;
+  verified: number;
+}
+
+interface ActorSnsResp {
+  ok: boolean;
+  links: ActorSnsLink[];
+}
+
+interface ContrastBoxResp {
+  ok: boolean;
+  has_external: boolean;
+  pairs: ContrastPair[];
+}
+
+interface WebNavParams {
+  url: string;
+  title: string;
 }
 
 /** 全屏看写真（pages/ImageViewerPage）的入参。 */
@@ -87,6 +137,7 @@ struct ActorDetailPage {
   @State zoomScale: number = 0.94;
   @State zoomBlur: number = 18;
   @State zoomFade: number = 1;
+  @State showPhotoWall: boolean = false;
   @State showAddPhoto: boolean = false;
   @State photoUrl: string = '';
   @State addingPhoto: boolean = false;
@@ -99,6 +150,21 @@ struct ActorDetailPage {
   /** 是否已收藏这位演员（旁挂 user.db；上游 actors 没有收藏列）。 */
   @State fav: boolean = false;
   @State favBusy: boolean = false;
+  /** Phase 3a：发售雷达追更状态。 */
+  @State radarFollow: boolean = false;
+  @State radarOwned: number = 0;
+  @State radarTotal: number = 0;
+  @State radarBusy: boolean = false;
+  /** Phase 4：演员「人设衣橱」横向入口与沉浸相册弹层。 */
+  @State outfits: WardrobeOutfit[] = [];
+  @State activeOutfit: WardrobeOutfit | undefined = undefined;
+  @State outfitViewMode: string = 'stills';
+  /** Phase 5c：官方 SNS 快捷跳转 & 反差翻卡盲盒。 */
+  @State snsLinks: ActorSnsLink[] = [];
+  @State contrastPairs: ContrastPair[] = [];
+  @State contrastFlipped: boolean = false;
+  @State contrastLoading: boolean = true;
+  @State contrastFallback: boolean = false;
   private actorId: number = 0;
   private pendingName: string = '';
 
@@ -110,7 +176,13 @@ struct ActorDetailPage {
     }
     this.load();
     this.loadSeries();
-    this.load();
+    // 作品列表、雷达、衣橱、社媒、光影双面全部与主详情并行拉取，不再串行干等 /actors/{id} 返回！
+    if (this.actorId > 0) {
+      this.loadWorks(0, false);
+      this.loadRadarState();
+      this.loadWardrobe();
+      this.loadSnsAndContrast();
+    }
   }
 
   private async load(): Promise<void> {
@@ -119,22 +191,32 @@ struct ActorDetailPage {
       this.loading = false;
       return;
     }
+    const url: string = `${Store.I.user}/api/user/actors/${this.actorId}`;
+    const stale: string | undefined = cachedBody(url);
+    if (stale !== undefined) {
+      try {
+        this.data = safeActorDetail(JSON.parse(stale) as ActorDetail);
+        this.fav = this.data.isFavorite;
+        this.myStars = this.data.myRating === undefined ? 0 : this.data.myRating;
+        this.loading = false;
+      } catch (_ce) {}
+    }
     try {
-      const text: string = await httpGet(
-        `${Store.I.user}/api/user/actors/${this.actorId}`, Store.I.token);
+      const text: string = await httpGet(url, Store.I.token);
       this.data = safeActorDetail(JSON.parse(text) as ActorDetail);
       this.fav = this.data.isFavorite;
       this.myStars = this.data.myRating === undefined ? 0 : this.data.myRating;
+      cachePut(url, text, 1800000);
     } catch (err) {
       const e = err as BusinessError;
       console.error(`[amane] actor detail: ${e.code} ${e.message}`);
-      this.error = '加载失败，点这里重试';
+      if (this.data.id <= 0) {
+        this.error = '加载失败，点这里重试';
+      }
       this.loading = false;
       return;
     }
     this.loading = false;
-    this.loadWorks(0, false);
-    this.loadStills();
   }
 
   /**
@@ -299,6 +381,107 @@ struct ActorDetailPage {
     setTimeout(() => {
       this.clearToast();
     }, 2400);
+  }
+
+  private loadSnsAndContrast(): void {
+    if (this.actorId <= 0 || !Store.I.ready) {
+      return;
+    }
+    // 社媒与光影双面并行拉取，不再串行等 /sns 返回才请求 contrast-box
+    httpGet(`${Store.I.user}/api/user/actors/${this.actorId}/sns`, Store.I.token)
+      .then((rawS: string) => {
+        const sd = JSON.parse(rawS) as ActorSnsResp;
+        this.snsLinks = Array.isArray(sd.links) ? sd.links : [];
+      })
+      .catch(() => {
+        this.snsLinks = [];
+      });
+    this.loadContrastBox(false);
+  }
+
+  private async loadContrastBox(forceRefresh: boolean = false): Promise<void> {
+    if (this.actorId <= 0 || !Store.I.ready) {
+      return;
+    }
+    this.contrastLoading = true;
+    this.contrastFallback = false;
+    this.contrastFlipped = false;
+    try {
+      const qs: string = forceRefresh ? `count=12&refresh=1&t=${Date.now()}` : 'count=12';
+      const raw: string = await httpGet(
+        `${Store.I.user}/api/user/actors/${this.actorId}/contrast-box?${qs}`, Store.I.token);
+      const data = JSON.parse(raw) as ContrastBoxResp;
+      this.contrastPairs = Array.isArray(data.pairs) ? data.pairs : [];
+    } catch (e) {
+      this.contrastPairs = [];
+    }
+    this.contrastLoading = false;
+    // 仅当光影双面确实返回 0 组（如老服务端未开视觉扩展）时才回退旧版剧照墙
+    if (this.contrastPairs.length === 0) {
+      this.contrastFallback = true;
+      this.loadStills();
+    }
+  }
+
+  private async loadWardrobe(): Promise<void> {
+    if (this.actorId <= 0 || !Store.I.ready) {
+      return;
+    }
+    try {
+      const raw: string = await httpGet(`${Store.I.user}/api/user/actors/${this.actorId}/wardrobe`, Store.I.token);
+      const data = JSON.parse(raw) as WardrobeResp;
+      this.outfits = Array.isArray(data.outfits) ? data.outfits : [];
+    } catch (e) {
+      this.outfits = [];
+    }
+  }
+
+  private outfitUniqueFilms(o: WardrobeOutfit): WardrobeStill[] {
+    const out: WardrobeStill[] = [];
+    const seen: number[] = [];
+    for (let i = 0; i < o.stills.length; i++) {
+      const s = o.stills[i];
+      if (seen.indexOf(s.metadata_id) < 0) {
+        seen.push(s.metadata_id);
+        out.push(s);
+      }
+    }
+    return out;
+  }
+
+  private async loadRadarState(): Promise<void> {
+    if (this.actorId <= 0 || !Store.I.ready) {
+      return;
+    }
+    try {
+      const raw: string = await httpGet(`${Store.I.user}/api/user/radar/actor/${this.actorId}`, Store.I.token);
+      const obj = JSON.parse(raw) as Record<string, Object>;
+      this.radarFollow = obj['following'] === true;
+      this.radarOwned = Number(obj['owned_count'] || 0);
+      this.radarTotal = Number(obj['total_count'] || 0);
+    } catch (e) {
+      // 静默忽略
+    }
+  }
+
+  private async toggleRadar(): Promise<void> {
+    if (this.actorId <= 0 || this.radarBusy) {
+      return;
+    }
+    this.radarBusy = true;
+    const next: boolean = !this.radarFollow;
+    this.radarFollow = next;
+    try {
+      await httpPost(`${Store.I.user}/api/user/radar/follow`, Store.I.token,
+        JSON.stringify({ actor_id: this.actorId, follow: next }));
+      this.toast = next ? '已加入发售雷达追更（后台开始同步）' : '已取消发售雷达追更';
+      setTimeout(() => { this.toast = ''; }, 2000);
+    } catch (e) {
+      this.radarFollow = !next;
+      this.toast = '追更操作失败';
+      setTimeout(() => { this.toast = ''; }, 1800);
+    }
+    this.radarBusy = false;
   }
 
   /** 收藏 / 取消收藏这位演员：先本地翻状态（点了立刻有反馈），失败再翻回来。 */
@@ -563,16 +746,59 @@ struct ActorDetailPage {
     return `${this.data.bust}/${this.data.waist}/${this.data.hip}`;
   }
 
-  /** 点头像看写真：优先用上游给的多张图，只有一张时也能全屏看。 */
-  private openGallery(): void {
-    let urls: string[] = this.data.avatars;
-    if (urls.length === 0 && this.data.avatar.length > 0) {
-      urls = [this.data.avatar];
+  onBackPress(): boolean {
+    if (this.showAddPhoto) {
+      this.showAddPhoto = false;
+      this.photoUrl = '';
+      return true;
     }
+    if (this.activeOutfit !== undefined) {
+      this.activeOutfit = undefined;
+      return true;
+    }
+    if (this.showPhotoWall) {
+      this.showPhotoWall = false;
+      return true;
+    }
+    return false;
+  }
+
+  private photoWallUrls(): string[] {
+    if (this.data.avatars.length > 0) {
+      return this.data.avatars;
+    }
+    return this.data.avatar.length > 0 ? [this.data.avatar] : [];
+  }
+
+  private contrastColumnPairs(colIdx: number): ContrastPair[] {
+    const out: ContrastPair[] = [];
+    for (let i = colIdx; i < this.contrastPairs.length; i += 2) {
+      out.push(this.contrastPairs[i]);
+    }
+    return out;
+  }
+
+  /** 点「写真 N 张」先打开原比例写真瀑布流（支持双指捏合调列数）；单张时直接全屏看。 */
+  private openGallery(): void {
+    const urls: string[] = this.photoWallUrls();
     if (urls.length === 0) {
       return;
     }
-    const p: ViewerParams = { urls: urls, index: 0, title: this.data.name };
+    if (urls.length === 1) {
+      this.openGalleryAt(0);
+      return;
+    }
+    this.showPhotoWall = true;
+  }
+
+  /** 点瀑布流里任意一张写真，从对应下标全屏浏览。 */
+  private openGalleryAt(idx: number): void {
+    const urls: string[] = this.photoWallUrls();
+    if (urls.length === 0) {
+      return;
+    }
+    const safeIdx: number = Math.max(0, Math.min(idx, urls.length - 1));
+    const p: ViewerParams = { urls: urls, index: safeIdx, title: this.data.name };
     router.pushUrl({ url: 'pages/ImageViewerPage', params: p });
   }
 
@@ -596,23 +822,47 @@ struct ActorDetailPage {
   Stills() {
     Column({ space: 10 }) {
       Row({ space: 6 }) {
-        Text('盲盒')
+        Text(!this.contrastFallback ? (this.contrastFlipped ? '里·剧照' : '表·写真') : '盲盒')
           .fontSize(15)
           .fontWeight(FontWeight.Bold)
           .fontColor(Theme.TEXT)
-        Text('剧照')
-          .fontSize(9)
-          .fontColor(Theme.ACCENT)
-          .padding({ left: 5, right: 5, top: 1, bottom: 1 })
-          .backgroundColor(Theme.ACCENT_SOFT)
-          .borderRadius(4)
+        if (this.contrastFallback) {
+          Text('剧照')
+            .fontSize(9)
+            .fontColor(Theme.ACCENT)
+            .padding({ left: 5, right: 5, top: 1, bottom: 1 })
+            .backgroundColor(Theme.ACCENT_SOFT)
+            .borderRadius(4)
+        }
         Blank()
-        if (this.stillsLoading) {
-          Text('搜索中…')
+        if (this.contrastPairs.length > 0) {
+          Row({ space: 4 }) {
+            SymbolGlyph($r('sys.symbol.arrow_2_circlepath'))
+              .fontSize(11)
+              .fontColor([this.contrastFlipped ? Theme.ON_ACCENT : Theme.ACCENT_INK])
+            Text(this.contrastFlipped ? '回到写真' : '反差一下')
+              .fontSize(11)
+              .fontWeight(FontWeight.Medium)
+              .fontColor(this.contrastFlipped ? Theme.ON_ACCENT : Theme.ACCENT_INK)
+          }
+          .padding({ left: 10, right: 10, top: 4.5, bottom: 4.5 })
+          .backgroundBlurStyle(BlurStyle.COMPONENT_THICK)
+          .backgroundColor(this.contrastFlipped ? Theme.ACCENT : Theme.accentAlpha(0.20))
+          .border({ width: 0.6, color: Theme.inkAlpha(0.45) })
+          .borderRadius(11)
+          .onClick(() => {
+            Haptics.tap();
+            animateTo({ duration: 280, curve: Curve.FastOutSlowIn }, () => {
+              this.contrastFlipped = !this.contrastFlipped;
+            });
+          })
+        }
+        if (this.stillsLoading || this.contrastLoading) {
+          Text('加载中…')
             .fontSize(10)
             .fontColor(Theme.TEXT_FAINT)
         } else {
-          Text('再抽一次')
+          Text('换一组')
             .fontSize(11)
             .fontColor(Theme.TEXT_DIM)
             .padding({ left: 10, right: 10, top: 4, bottom: 4 })
@@ -622,22 +872,95 @@ struct ActorDetailPage {
             .textShadow({ radius: 8, color: '#80000000', offsetX: 0, offsetY: 1 })
             .borderRadius(10)
             .onClick(() => {
-              this.loadStills(true);
+              if (!this.contrastFallback) {
+                this.loadContrastBox(true);
+              } else {
+                this.loadStills(true);
+              }
             })
         }
       }
       .width('100%')
 
-      // 和影片详情页同一套瀑布流：横竖版各按原比例占位，不裁构图
-      StillsWall({
-        urls: this.stillUrls,
-        ratios: this.stillRatios,
-        onPick: (i: number) => {
-          if (i >= 0 && i < this.stills.length) {
-            this.openStill(this.stills[i]);
-          }
+      if (this.contrastLoading && this.contrastPairs.length === 0) {
+        // 光影双面首屏加载态：直接占位 2 列竖版写真骨架，绝不先闪出旧盲盒模块
+        Flex({ wrap: FlexWrap.Wrap, justifyContent: FlexAlign.SpaceBetween }) {
+          ForEach([0, 1, 2, 3], (skIdx: number) => {
+            Column()
+              .width('48.5%')
+              .aspectRatio(0.74)
+              .borderRadius(12)
+              .backgroundColor(Theme.CARD)
+              .border({ width: 0.5, color: '#1AFFFFFF' })
+              .margin({ bottom: 10 })
+          }, (skIdx: number) => `cbsk-${skIdx}`)
         }
-      })
+        .width('100%')
+      } else if (this.contrastPairs.length > 0) {
+        if (this.contrastFlipped) {
+          // 反差模式自动展开为单列全宽影院剧照流：横版实拍剧照面积扩大 4 倍以上，零裁切、零文字遮挡
+          Column({ space: 12 }) {
+            ForEach(this.contrastPairs, (pair: ContrastPair, idx: number) => {
+              ContrastFlipCard({
+                pair: pair,
+                globalFlipped: true,
+                delayMs: Math.min(idx, 5) * 45,
+                onOpenFilm: (mid: number) => {
+                  const dp: DetailParams = { id: mid };
+                  router.pushUrl({ url: 'pages/DetailPage', params: dp });
+                }
+              })
+            }, (pair: ContrastPair) => `cbw-${pair.id}`)
+          }
+          .width('100%')
+        } else {
+          // 正面写真维持双列独立竖版瀑布流
+          Row({ space: 10 }) {
+            Column({ space: 10 }) {
+              ForEach(this.contrastColumnPairs(0), (pair: ContrastPair, idx: number) => {
+                ContrastFlipCard({
+                  pair: pair,
+                  globalFlipped: false,
+                  delayMs: idx * 70,
+                  onOpenFilm: (mid: number) => {
+                    const dp: DetailParams = { id: mid };
+                    router.pushUrl({ url: 'pages/DetailPage', params: dp });
+                  }
+                })
+              }, (pair: ContrastPair) => `cbl-${pair.id}`)
+            }
+            .layoutWeight(1)
+
+            Column({ space: 10 }) {
+              ForEach(this.contrastColumnPairs(1), (pair: ContrastPair, idx: number) => {
+                ContrastFlipCard({
+                  pair: pair,
+                  globalFlipped: false,
+                  delayMs: idx * 70 + 35,
+                  onOpenFilm: (mid: number) => {
+                    const dp: DetailParams = { id: mid };
+                    router.pushUrl({ url: 'pages/DetailPage', params: dp });
+                  }
+                })
+              }, (pair: ContrastPair) => `cbr-${pair.id}`)
+            }
+            .layoutWeight(1)
+          }
+          .width('100%')
+          .alignItems(VerticalAlign.Top)
+        }
+      } else if (this.contrastFallback && this.stills.length > 0) {
+        // 仅回退模式（老服务端）展示瀑布流
+        StillsWall({
+          urls: this.stillUrls,
+          ratios: this.stillRatios,
+          onPick: (i: number) => {
+            if (i >= 0 && i < this.stills.length) {
+              this.openStill(this.stills[i]);
+            }
+          }
+        })
+      }
     }
     .width('100%')
     .alignItems(HorizontalAlign.Start)
@@ -752,8 +1075,22 @@ struct ActorDetailPage {
               .padding({ left: 9, right: 9, top: 4, bottom: 4 })
               .backgroundColor('#26FFFFFF')
               .borderRadius(10)
-              .margin({ top: 2 })
+              .margin({ right: 6, top: 2 })
           }
+          Text(this.radarFollow
+            ? (this.radarTotal > 0 ? `追更中 ${this.radarOwned}/${this.radarTotal}` : '追更雷达 ✓')
+            : '+ 追更雷达')
+            .fontSize(10)
+            .fontWeight(FontWeight.Medium)
+            .fontColor(this.radarFollow ? Theme.ON_ACCENT : Theme.ACCENT_INK)
+            .padding({ left: 9, right: 9, top: 4, bottom: 4 })
+            .backgroundColor(this.radarFollow ? Theme.ACCENT : Theme.accentAlpha(0.22))
+            .border({ width: 0.6, color: Theme.inkAlpha(0.45) })
+            .borderRadius(10)
+            .margin({ top: 2 })
+            .onClick(() => {
+              this.toggleRadar();
+            })
         }
         .width('100%')
       }
@@ -766,7 +1103,7 @@ struct ActorDetailPage {
       .backgroundBlurStyle(BlurStyle.COMPONENT_THICK)
       .border({ width: 0.5, color: '#33FFFFFF' })
       .shadow({ radius: 18, color: '#66000000', offsetY: 6 })
-      .hitTestBehavior(HitTestMode.None)
+      .hitTestBehavior(HitTestMode.Transparent)
     }
     .width('100%')
     .height(360)
@@ -950,7 +1287,95 @@ struct ActorDetailPage {
               if (this.data.overview.length > 0) {
                 this.Overview()
               }
-              if (this.stills.length > 0) {
+              // Phase 5c：官方 SNS 快捷跳转胶囊（零爬虫，直接跳转核验页/官方站）
+              if (this.snsLinks.length > 0) {
+                Scroll() {
+                  Row({ space: 8 }) {
+                    ForEach(this.snsLinks, (lk: ActorSnsLink) => {
+                      Text(lk.handle.length > 0 ? `↗ ${lk.handle}` : `↗ ${lk.platform}`)
+                        .fontSize(11)
+                        .fontColor(lk.verified === 1 ? Theme.ACCENT_INK : Theme.TEXT_DIM)
+                        .padding({ left: 11, right: 11, top: 5, bottom: 5 })
+                        .backgroundColor(lk.verified === 1 ? Theme.accentAlpha(0.16) : '#16FFFFFF')
+                        .border({ width: 0.6, color: lk.verified === 1 ? Theme.inkAlpha(0.38) : '#20FFFFFF' })
+                        .borderRadius(12)
+                        .onClick(() => {
+                          const wp: WebNavParams = { url: lk.url, title: `${this.data.name} · ${lk.handle}` };
+                          router.pushUrl({ url: 'pages/WebPage', params: wp });
+                        })
+                    }, (lk: ActorSnsLink) => `sns-${lk.platform}-${lk.url}`)
+                  }
+                }
+                .scrollable(ScrollDirection.Horizontal)
+                .scrollBar(BarState.Off)
+                .width('100%')
+              }
+              // Phase 4：人设衣橱（仅 1 条极简横向入口，为空时不渲染）
+              if (this.outfits.length > 0) {
+                Column({ space: 8 }) {
+                  Row() {
+                    Text('人设衣橱')
+                      .fontSize(15)
+                      .fontWeight(FontWeight.Bold)
+                      .fontColor(Theme.TEXT)
+                    Blank()
+                    Text(`${this.outfits.length} 种造型`)
+                      .fontSize(11)
+                      .fontColor(Theme.TEXT_FAINT)
+                  }
+                  .width('100%')
+
+                  Scroll() {
+                    Row({ space: 10 }) {
+                      ForEach(this.outfits, (o: WardrobeOutfit) => {
+                        Stack({ alignContent: Alignment.BottomStart }) {
+                          // 2:3 竖版人像构图：优先采用竖版封面把演员正面造型完整框入画面
+                          Image(Store.I.img(o.cover))
+                            .width(100)
+                            .height(146)
+                            .objectFit(ImageFit.Cover)
+                            .borderRadius(12)
+                            .backgroundColor(Theme.CARD)
+                          Column()
+                            .width(100)
+                            .height(58)
+                            .borderRadius({ bottomLeft: 12, bottomRight: 12 })
+                            .linearGradient({
+                              angle: 180,
+                              colors: [['#00000000', 0.0], ['#D90B0B0F', 1.0]]
+                            })
+                          Column({ space: 2 }) {
+                            Text(o.name)
+                              .fontSize(12)
+                              .fontWeight(FontWeight.Bold)
+                              .fontColor('#FFFFFF')
+                              .maxLines(1)
+                            Text(o.film_count > 0 ? `${o.film_count} 部作品` : `${o.count} 张写真`)
+                              .fontSize(9.5)
+                              .fontColor(Theme.ACCENT_INK)
+                          }
+                          .padding({ left: 8, right: 8, bottom: 8 })
+                          .alignItems(HorizontalAlign.Start)
+                        }
+                        .width(100)
+                        .height(146)
+                        .border({ width: 0.6, color: '#26FFFFFF' })
+                        .borderRadius(12)
+                        .onClick(() => {
+                          this.outfitViewMode = 'stills';
+                          this.activeOutfit = o;
+                        })
+                      }, (o: WardrobeOutfit) => `wd-${o.name}-${o.count}`)
+                    }
+                  }
+                  .scrollable(ScrollDirection.Horizontal)
+                  .scrollBar(BarState.Off)
+                  .width('100%')
+                }
+                .width('100%')
+                .alignItems(HorizontalAlign.Start)
+              }
+              if (this.contrastLoading || this.contrastPairs.length > 0 || (this.contrastFallback && this.stills.length > 0)) {
                 Column() {
                   this.Stills()
                 }
@@ -1093,6 +1518,66 @@ struct ActorDetailPage {
         .opacity(this.zoomFade)
       }
 
+      if (this.showPhotoWall) {
+        Column() {
+          Row({ space: 10 }) {
+            GlassBack({
+              onTap: () => {
+                this.showPhotoWall = false;
+              }
+            })
+            Column({ space: 1 }) {
+              Text(`${this.data.name} · 写真`)
+                .fontSize(15)
+                .fontWeight(FontWeight.Bold)
+                .fontColor(Theme.TEXT)
+                .maxLines(1)
+                .textOverflow({ overflow: TextOverflow.Ellipsis })
+              Text(`共 ${this.photoWallUrls().length} 张 · 双指捏合调列数 · 点图全屏`)
+                .fontSize(10.5)
+                .fontColor(Theme.TEXT_FAINT)
+            }
+            .layoutWeight(1)
+            .alignItems(HorizontalAlign.Start)
+
+            Text('+ 加写真')
+              .fontSize(11.5)
+              .fontWeight(FontWeight.Medium)
+              .fontColor(Theme.ACCENT_INK)
+              .padding({ left: 10, right: 10, top: 5, bottom: 5 })
+              .backgroundBlurStyle(BlurStyle.COMPONENT_THICK)
+              .backgroundColor(Theme.accentAlpha(0.20))
+              .border({ width: 0.6, color: Theme.inkAlpha(0.45) })
+              .borderRadius(12)
+              .onClick(() => {
+                this.showAddPhoto = true;
+              })
+          }
+          .width('100%')
+          .padding({ left: 12, right: 12, top: 8, bottom: 10 })
+
+          Scroll() {
+            Column() {
+              StillsWall({
+                urls: this.photoWallUrls(),
+                ratios: [],
+                onPick: (i: number) => {
+                  this.openGalleryAt(i);
+                }
+              })
+            }
+            .width('100%')
+            .padding({ left: 12, right: 12, bottom: 28 })
+          }
+          .layoutWeight(1)
+          .width('100%')
+          .scrollBar(BarState.Off)
+        }
+        .width('100%')
+        .height('100%')
+        .backgroundColor(Theme.BG)
+      }
+
       if (this.showAddPhoto) {
         Column() {
           Column({ space: 12 }) {
@@ -1202,6 +1687,124 @@ struct ActorDetailPage {
         .onClick(() => {
           this.showAddPhoto = false;
         })
+      }
+
+      // Phase 4：人设衣橱沉浸相册弹层（支持顶部切换「看剧照 | 看对应作品」）
+      if (this.activeOutfit !== undefined) {
+        Column() {
+          Column({ space: 12 }) {
+            Row({ space: 8 }) {
+              Text(`${this.data.name} · ${this.activeOutfit.name}`)
+                .fontSize(15)
+                .fontWeight(FontWeight.Bold)
+                .fontColor('#FFFFFF')
+                .layoutWeight(1)
+                .maxLines(1)
+              Row({ space: 4 }) {
+                Text('剧照')
+                  .fontSize(11)
+                  .fontColor(this.outfitViewMode === 'stills' ? Theme.ON_ACCENT : Theme.TEXT_DIM)
+                  .padding({ left: 9, right: 9, top: 4, bottom: 4 })
+                  .backgroundColor(this.outfitViewMode === 'stills' ? Theme.ACCENT : '#22FFFFFF')
+                  .borderRadius(11)
+                  .onClick(() => { this.outfitViewMode = 'stills'; })
+                Text('对应作品')
+                  .fontSize(11)
+                  .fontColor(this.outfitViewMode === 'films' ? Theme.ON_ACCENT : Theme.TEXT_DIM)
+                  .padding({ left: 9, right: 9, top: 4, bottom: 4 })
+                  .backgroundColor(this.outfitViewMode === 'films' ? Theme.ACCENT : '#22FFFFFF')
+                  .borderRadius(11)
+                  .onClick(() => { this.outfitViewMode = 'films'; })
+              }
+              SymbolGlyph($r('sys.symbol.xmark'))
+                .fontSize(14)
+                .fontColor(['#B3FFFFFF'])
+                .padding(4)
+                .onClick(() => { this.activeOutfit = undefined; })
+            }
+            .width('100%')
+
+            Scroll() {
+              if (this.outfitViewMode === 'stills') {
+                Flex({ wrap: FlexWrap.Wrap, justifyContent: FlexAlign.SpaceBetween }) {
+                  ForEach(this.activeOutfit.stills, (st: WardrobeStill) => {
+                    Column({ space: 4 }) {
+                      Image(Store.I.img(st.portrait_url !== undefined && st.portrait_url.length > 0 ? st.portrait_url : st.url))
+                        .width('100%')
+                        .aspectRatio(0.67)
+                        .objectFit(ImageFit.Cover)
+                        .borderRadius(10)
+                        .backgroundColor(Theme.CARD)
+                      Text(st.number)
+                        .fontSize(10)
+                        .fontColor(Theme.ACCENT_INK)
+                    }
+                    .width('48.5%')
+                    .margin({ bottom: 10 })
+                    .alignItems(HorizontalAlign.Start)
+                    .onClick(() => {
+                      if (st.metadata_id > 0) {
+                        this.activeOutfit = undefined;
+                        const dp: DetailParams = { id: st.metadata_id };
+                        router.pushUrl({ url: 'pages/DetailPage', params: dp });
+                      }
+                    })
+                  }, (st: WardrobeStill) => `wds-${st.still_key}`)
+                }
+                .width('100%')
+              } else {
+                Column({ space: 8 }) {
+                  ForEach(this.outfitUniqueFilms(this.activeOutfit), (st: WardrobeStill) => {
+                    Row({ space: 10 }) {
+                      Image(Store.I.img(st.url))
+                        .width(86)
+                        .height(54)
+                        .objectFit(ImageFit.Cover)
+                        .borderRadius(8)
+                      Column({ space: 3 }) {
+                        Text(st.number)
+                          .fontSize(12)
+                          .fontWeight(FontWeight.Bold)
+                          .fontColor(Theme.ACCENT_INK)
+                        Text(st.title)
+                          .fontSize(11.5)
+                          .fontColor(Theme.TEXT)
+                          .maxLines(2)
+                          .textOverflow({ overflow: TextOverflow.Ellipsis })
+                      }
+                      .alignItems(HorizontalAlign.Start)
+                      .layoutWeight(1)
+                    }
+                    .width('100%')
+                    .padding(8)
+                    .backgroundColor(Theme.CARD)
+                    .borderRadius(10)
+                    .onClick(() => {
+                      this.activeOutfit = undefined;
+                      const dp: DetailParams = { id: st.metadata_id };
+                      router.pushUrl({ url: 'pages/DetailPage', params: dp });
+                    })
+                  }, (st: WardrobeStill) => `wdf-${st.metadata_id}`)
+                }
+                .width('100%')
+              }
+            }
+            .constraintSize({ maxHeight: 420 })
+            .scrollBar(BarState.Off)
+          }
+          .width('100%')
+          .padding(16)
+          .backgroundBlurStyle(BlurStyle.COMPONENT_THICK)
+          .backgroundColor('#EE111018')
+          .borderRadius({ topLeft: 20, topRight: 20 })
+          .border({ width: 0.75, color: '#2EFFFFFF' })
+          .onClick(() => {})
+        }
+        .width('100%')
+        .height('100%')
+        .justifyContent(FlexAlign.End)
+        .backgroundColor('#88000000')
+        .onClick(() => { this.activeOutfit = undefined; })
       }
 
       if (this.toast.length > 0) {

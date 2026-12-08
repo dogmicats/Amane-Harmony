@@ -27,6 +27,14 @@ import { GlassCapsule } from './GlassKit';
  * 经常 attach 不回来（PlayerView 里踩过）。所以视频层**固定在底层**，
  * 上面那层 Swiper 只承载文字信息，换页时只是「换片源 + 换文案」。
  */
+import { MediaPalette } from '../common/Types';
+
+interface ShortCue {
+  s: number;
+  e: number;
+  t: string;
+}
+
 interface ShortItem {
   meta_id: number;
   file_id: number;
@@ -46,6 +54,13 @@ interface ShortItem {
   actor_img?: string;
   /** 演员 id（点头像跳演员详情用；0/缺省 = 不跳）。 */
   actor_id?: number;
+  /** Phase 2b：窗口内联字幕、硬字幕标记、章节标题、热度档位、动态色盘。 */
+  cues?: ShortCue[];
+  hardsub?: boolean;
+  chapter_title?: string;
+  plot_tags?: string[];
+  heat?: number;
+  palette?: MediaPalette;
 }
 
 interface ShortsResp {
@@ -77,6 +92,14 @@ let SHORTS_INFLIGHT: Promise<void> | undefined = undefined;
  * 用户在设置里改了范围，条件串一变就当作无缓存 —— 否则会拿旧范围的片段继续刷。
  */
 let SHORTS_CACHE_KEY: string = '';
+let SHORTS_BOOST_HEAT: number = 0;
+
+function shortsFullQuery(): string {
+  const base: string = PoolParams.shortsQuery();
+  const pace: string = Store.I.prefString('shorts_pace', 'auto');
+  const tagId: string = Store.I.prefString('shorts_plot_tag_id', '0');
+  return `${base}&pace=${encodeURIComponent(pace)}&plot_tag_id=${encodeURIComponent(tagId)}&boost_heat=${SHORTS_BOOST_HEAT}`;
+}
 
 /** 清缓存（设置页改条件后调用：下一次进负一屏立即按新范围取）。 */
 export function resetShortsCache(): void {
@@ -99,7 +122,7 @@ export function prefetchShorts(): Promise<void> {
     return SHORTS_INFLIGHT;
   }
   // 条件变了（用户在设置里改了刷一刷的范围）→ 旧缓存作废，立即按新范围取
-  const key: string = PoolParams.shortsQuery();
+  const key: string = shortsFullQuery();
   if (key !== SHORTS_CACHE_KEY) {
     resetShortsCache();
   }
@@ -123,7 +146,7 @@ async function doFetchShorts(): Promise<void> {
   try {
     // 候选范围（2026-11-14）：跟首页大图共用同一套条件拼法，见 `common/PoolParams.ets`。
     // 开关关掉时这里是 `pool=all`，行为与旧版完全一致。
-    const key: string = PoolParams.shortsQuery();
+    const key: string = shortsFullQuery();
     const text: string = await httpGet(
       `${Store.I.user}/api/user/shorts?limit=20&${key}`, Store.I.token);
     const data: ShortsResp = JSON.parse(text) as ShortsResp;
@@ -159,6 +182,8 @@ export struct ShortsView {
   onClose: () => void = () => {};
   /** 页面重新可见时由 Index 自增：用来重绑 surface（从详情页回来不冻）。 */
   @Prop @Watch('onResumeTick') resumeTick: number = 0;
+  /** 页面退后台/切走时由 Index 自增：立刻暂停播放，避免切后台后继续静音空播。 */
+  @Prop @Watch('onPauseTick') pauseTick: number = 0;
   @State items: ShortItem[] = [];
   @State idx: number = 0;
   @State err: string = '';
@@ -194,7 +219,11 @@ export struct ShortsView {
   /** 已经**真的加载成功**的图 URL：没成功之前不画，避免出现破图小图标。 */
   @State okImages: string[] = [];
   private player: Player | undefined = undefined;
-  private xc: XComponentController = new XComponentController();
+  /** XComponent 世代号：每次切条/恢复重建一个全新 surface 与独立 controller，绝不与正在销毁的旧节点共用。 */
+  @State xcGen: number = 0;
+  private xcMap: Map<string, XComponentController> = new Map();
+  private surfaceReady: boolean = false;
+  private surfaceForIdx: number = -1;
   private swiper: SwiperController = new SwiperController();
   private tickId: number = -1;
   private win: window.Window | undefined = undefined;
@@ -313,9 +342,43 @@ export struct ShortsView {
     return true;
   }
 
+  private xcOf(key: string): XComponentController {
+    const hit: XComponentController | undefined = this.xcMap.get(key);
+    if (hit !== undefined) {
+      return hit;
+    }
+    const made: XComponentController = new XComponentController();
+    this.xcMap.set(key, made);
+    return made;
+  }
+
+  private bumpXcGen(): void {
+    this.xcGen = this.xcGen + 1;
+    // 只保留最近几代 controller，避免长刷时 Map 无限增长
+    if (this.xcMap.size > 6) {
+      const keys: string[] = Array.from(this.xcMap.keys());
+      for (let k = 0; k < keys.length - 4; k++) {
+        this.xcMap.delete(keys[k]);
+      }
+    }
+  }
+
+  /** Index.onPageHide 触发：组件形态收不到页面级 onPageHide，必须由宿主通知暂停。 */
+  onPauseTick(): void {
+    this.lastTick = 0;
+    const p: Player | undefined = this.player;
+    if (p !== undefined) {
+      try {
+        p.pause();
+      } catch (err) {
+        console.info(`[amane] shorts pauseTick: ${JSON.stringify(err)}`);
+      }
+    }
+  }
+
   /**
    * 组件形态下页面生命周期不会回调，所以由 Index 的 onPageShow 自增 `resumeTick`
-   * 通知这里：从详情页回来时重绑 surface + 继续播（2.6.1.82）。
+   * 通知这里：从详情页/后台回来时换一代 XComponent 重建 surface 并继续播。
    */
   onResumeTick(): void {
     // 从「设置 → 刷一刷」返回：左上角 ⋯ 跳过去改过刷片范围（偏好已写），
@@ -325,56 +388,22 @@ export struct ShortsView {
       this.scopeSig = sig;
       resetShortsCache();
       this.load();
+      return;
     }
     this.retryFaces();
     if (this.player === undefined) {
       this.initPlayer();
       this.openedKey = '';
-      if (this.items.length > 0) {
-        this.openAt(this.idx);
-      }
-      return;
     }
-    const p: Player | undefined = this.player;
-    if (p !== undefined) {
-      try {
-        p.native.attachSurface(this.xc.getXComponentSurfaceId());
-      } catch (err) {
-        console.info(`[amane] shorts reattach: ${JSON.stringify(err)}`);
-      }
-      try {
-        p.play();
-      } catch (err) {
-        console.info(`[amane] shorts resume: ${JSON.stringify(err)}`);
-      }
+    if (this.items.length > 0) {
+      this.surfaceReady = false;
+      this.surfaceForIdx = -1;
+      this.bumpXcGen();
     }
   }
 
   onPageShow(): void {
-    this.retryFaces();
-    if (this.player === undefined) {
-      this.initPlayer();
-      this.openedKey = '';
-      if (this.items.length > 0) {
-        this.openAt(this.idx);
-      }
-      return;
-    }
-    const p: Player | undefined = this.player;
-    if (p !== undefined) {
-      // 从详情页返回时 surface 已经失效：进度条还在走、画面却冻住（用户 23:56 报的就是这个）。
-      // 必须**重新绑定一次 surface**，再继续播。
-      try {
-        p.native.attachSurface(this.xc.getXComponentSurfaceId());
-      } catch (err) {
-        console.info(`[amane] shorts reattach: ${JSON.stringify(err)}`);
-      }
-      try {
-        p.play();
-      } catch (err) {
-        console.info(`[amane] shorts resume: ${JSON.stringify(err)}`);
-      }
-    }
+    this.onResumeTick();
   }
 
   private enterFullscreen(): void {
@@ -411,6 +440,13 @@ export struct ShortsView {
         osc: false,
         osd: false
       }));
+      try {
+        this.player.stream.error.listen((message: string) => {
+          console.error(`[amane] shorts mpv err: ${message}`);
+        });
+      } catch (subErr) {
+        console.info(`[amane] shorts err listen: ${JSON.stringify(subErr)}`);
+      }
       this.tickId = setInterval(() => {
         this.syncState();
       }, 250);
@@ -437,11 +473,23 @@ export struct ShortsView {
       const start: number = Math.floor(Math.random() * list.length);
       ordered = list.slice(start).concat(list.slice(0, start));
     }
+    const p: Player | undefined = this.player;
+    if (p !== undefined) {
+      try {
+        p.stop();
+      } catch (stopErr) {
+        console.info(`[amane] shorts apply stop: ${JSON.stringify(stopErr)}`);
+      }
+    }
+    this.openedKey = '';
+    this.surfaceReady = false;
+    this.surfaceForIdx = -1;
+    this.bumpXcGen();
     this.items = ordered;
     this.pending = SHORTS_CACHE_PENDING;
     this.loading = false;
     this.idx = 0;
-    this.openAt(0);
+    this.clipEnteredAt = Date.now();
   }
 
   /**
@@ -622,6 +670,12 @@ export struct ShortsView {
     if (it === undefined || p === undefined) {
       return;
     }
+    // 严格门控：必须等当前页 XComponent.onLoad() 绑好有效 surface 后再 open，
+    // 避免 vo=gpu-next 在无 surface 或即将销毁的旧 surface 上起播导致黑屏/静默空播。
+    if (!this.surfaceReady || this.surfaceForIdx !== i) {
+      console.info(`[amane] shorts open defer idx=${i} (waiting surface cur=${this.surfaceForIdx})`);
+      return;
+    }
     // 同一个片段的同一秒只开一次（Swiper 的 onChange 与 index 变化都会进来）
     const key: string = `${it.file_id}@${it.start}`;
     if (this.openedKey === key) {
@@ -630,6 +684,7 @@ export struct ShortsView {
     this.openedKey = key;
     this.openedAt = Date.now();
     this.ratio = 0;
+    this.clipPos = 0;
     // 换条：进度条从头开始，单调兜底的基准也要归零（否则新片段会顶着上一条的进度）
     this.shownMax = 0;
     this.wallBase = 0;
@@ -686,7 +741,10 @@ export struct ShortsView {
         this.healAt = Date.now();
         console.info('[amane] shorts heal（播放器为空，重建后重开当前条）');
         this.initPlayer();
-        this.openAt(this.idx);
+        this.openedKey = '';
+        this.surfaceReady = false;
+        this.surfaceForIdx = -1;
+        this.bumpXcGen();
       }
       return;
     }
@@ -796,10 +854,26 @@ export struct ShortsView {
       this.advancing = false;
       if (this.idx !== next) {
         console.info(`[amane] shorts go fallback idx=${this.idx} -> ${next}`);
-        this.idx = next;
-        this.openAt(next);
+        this.switchToIndex(next);
       }
     }, 520);
+  }
+
+  /** 切条统一入口：先停旧流并废弃旧 surface 标记，换一代 XComponent 后由 onLoad 绑完新 surface 再 open。 */
+  private switchToIndex(next: number): void {
+    const p: Player | undefined = this.player;
+    if (p !== undefined) {
+      try {
+        p.stop();
+      } catch (stopErr) {
+        console.info(`[amane] shorts switch stop: ${JSON.stringify(stopErr)}`);
+      }
+    }
+    this.openedKey = '';
+    this.surfaceReady = false;
+    this.surfaceForIdx = -1;
+    this.bumpXcGen();
+    this.idx = next;
   }
 
   private close(): void {
@@ -815,6 +889,10 @@ export struct ShortsView {
     }
     const p: Player | undefined = this.player;
     this.player = undefined;
+    this.surfaceReady = false;
+    this.surfaceForIdx = -1;
+    this.openedKey = '';
+    this.xcMap.clear();
     if (p !== undefined) {
       try {
         p.stop();
@@ -853,36 +931,122 @@ export struct ShortsView {
    * 只有一个解码器，所以「下一条」用 `cover`（就是这条片段起始时刻的首帧）当占位 ——
    * 松手切页、`open()` 一到位就是同一帧继续播，观感上等于「切过来直接放」。
    */
+  /** Phase 2b：节奏档位与连划快跳检测（章节与桥段标签常驻展示，不再闪现隐藏）。 */
+  @State paceMode: string = Store.I.prefString('shorts_pace', 'auto');
+  private clipEnteredAt: number = 0;
+  private fastSkipStreak: number = 0;
+
+  private activeCueText(): string {
+    const it: ShortItem | undefined = this.cur();
+    if (it === undefined || it.hardsub === true || it.cues === undefined || it.cues.length === 0) {
+      return '';
+    }
+    const absSec: number = it.start + this.clipPos;
+    for (let k = 0; k < it.cues.length; k++) {
+      const c: ShortCue = it.cues[k];
+      if (absSec >= c.s - 0.15 && absSec <= c.e + 0.25) {
+        return c.t;
+      }
+    }
+    return '';
+  }
+
+  private cyclePace(): void {
+    const next: string = this.paceMode === 'auto' ? 'plot' : (this.paceMode === 'plot' ? 'heat' : 'auto');
+    this.paceMode = next;
+    SHORTS_BOOST_HEAT = 0;
+    Store.I.prefSetString('shorts_pace', next);
+    resetShortsCache();
+    const p: Player | undefined = this.player;
+    if (p !== undefined) {
+      try {
+        p.stop();
+      } catch (stopErr) {
+        console.info(`[amane] shorts pace stop: ${JSON.stringify(stopErr)}`);
+      }
+    }
+    this.openedKey = '';
+    this.surfaceReady = false;
+    this.surfaceForIdx = -1;
+    this.loading = true;
+    prefetchShorts().then(() => {
+      this.bumpXcGen();
+      this.items = SHORTS_CACHE.slice();
+      this.idx = 0;
+      this.loading = false;
+      this.clipEnteredAt = Date.now();
+      try {
+        this.swiper.changeIndex(0, false);
+      } catch (_e) {
+      }
+    });
+  }
+
+  private paceLabel(): string {
+    if (this.paceMode === 'plot') {
+      return '剧情优先';
+    }
+    if (this.paceMode === 'heat') {
+      return '高能直达';
+    }
+    return '随心节奏';
+  }
+
   @Builder
-  VideoLayer() {
+  VideoLayer(i: number) {
     Column() {
-      XComponent({ id: 'amane_shorts', type: XComponentType.SURFACE, controller: this.xc })
-        .onLoad(() => {
-          const p: Player | undefined = this.player;
-          if (p === undefined) {
-            return;
-          }
-          try {
-            p.native.attachSurface(this.xc.getXComponentSurfaceId());
-            if (this.items.length > 0 && this.openedKey.length === 0) {
-              this.openAt(this.idx);
-            }
-          } catch (err) {
-            const e = err as BusinessError;
-            console.error(`[amane] shorts surface: ${e.code} ${e.message}`);
-          }
+      // 每一代 XComponent 拥有唯一 id 与独立 XComponentController，
+      // 彻底杜绝切页/返回时新旧 XComponent 共用 controller 导致 surface 被摘掉的黑屏/不播。
+      ForEach([`${i}_${this.xcGen}`], (xcKey: string) => {
+        XComponent({
+          id: `amane_shorts_${xcKey}`,
+          type: XComponentType.SURFACE,
+          controller: this.xcOf(xcKey)
         })
-        .width('100%')
-        .aspectRatio(this.videoAspect())
-        .hitTestBehavior(HitTestMode.None)
+          .onLoad(() => {
+            const p: Player | undefined = this.player;
+            if (p === undefined || i !== this.idx) {
+              return;
+            }
+            const ctrl: XComponentController | undefined = this.xcMap.get(xcKey);
+            if (ctrl === undefined) {
+              return;
+            }
+            try {
+              const sid: string = ctrl.getXComponentSurfaceId();
+              p.native.attachSurface(sid);
+              this.surfaceReady = true;
+              this.surfaceForIdx = i;
+              console.info(`[amane] shorts surface onLoad idx=${i} key=${xcKey} sid=${sid.substring(0, 6)}`);
+              const curItem: ShortItem | undefined = this.cur();
+              if (curItem !== undefined) {
+                const wantKey: string = `${curItem.file_id}@${curItem.start}`;
+                if (this.openedKey !== wantKey) {
+                  this.openAt(this.idx);
+                } else {
+                  try {
+                    p.play();
+                    if (this.clipPos > 0.2) {
+                      p.seek(curItem.start + this.clipPos);
+                    }
+                  } catch (kickErr) {
+                    console.info(`[amane] shorts surface kick: ${JSON.stringify(kickErr)}`);
+                  }
+                }
+              }
+            } catch (err) {
+              const e = err as BusinessError;
+              console.error(`[amane] shorts surface: ${e.code} ${e.message}`);
+            }
+          })
+          .width('100%')
+          .aspectRatio(this.videoAspect())
+          .hitTestBehavior(HitTestMode.None)
+      }, (xcKey: string) => `sxc-${xcKey}`)
     }
     .width('100%')
     .height('100%')
     .justifyContent(FlexAlign.Center)
-    // 这里**保持 None**：这一层只要盖住画面、不参与命中。
-    // 2026-11-14 23:41 试过改成 Transparent + onClick 来收双击 —— 结果整个负一屏
-    // 的点击全哑了（连「看详情」都点不动，退出负一屏后点击又正常）。
-    // 双击改成在 InfoLayer 的 Stack 上用 onTouch 自己判（见那里的注释）。
     .hitTestBehavior(HitTestMode.None)
   }
 
@@ -907,13 +1071,16 @@ export struct ShortsView {
   StillLayer(it: ShortItem) {
     Column() {
       Stack() {
-        // 兜底底色：渐变而不是纯黑，图没加载出来也不像坏掉
+        // 兜底底色：优先使用 Phase 1 电影暗底 muted_bg 消除加载黑闪
         Column()
           .width('100%')
           .aspectRatio(this.videoAspect())
           .linearGradient({
             angle: 135,
-            colors: [['#1A1A1F', 0], ['#2A2118', 1]]
+            colors: [
+              [it.palette !== undefined && it.palette.muted_bg.length === 7 ? it.palette.muted_bg : '#1A1A1F', 0],
+              ['#0B0B0F', 1]
+            ]
           })
         // 拿不到图就**不渲染 Image**（渲染空串会留一个破图小图标），只留渐变底
         // 并且：**加载成功后才显示**（opacity 0→1），失败就永远不画 —— 彻底消掉破图占位
@@ -1010,9 +1177,31 @@ export struct ShortsView {
       this.Backdrop(it)
       // 当前页放视频（跟手划走），其它页放首帧占位；页面底层是海报 → 上下留白处露出它
       if (i === this.idx) {
-        this.VideoLayer()
+        this.VideoLayer(i)
       } else {
         this.StillLayer(it)
+      }
+      // 内联 ArkUI 字幕条：独立叠层，不放在 VideoLayer 的 Column 里，避免字幕显隐引起 XComponent 重排
+      if (i === this.idx && this.activeCueText().length > 0) {
+        Column() {
+          Text(this.activeCueText())
+            .fontSize(13.5)
+            .fontWeight(FontWeight.Medium)
+            .fontColor('#F5FFFFFF')
+            .textAlign(TextAlign.Center)
+            .maxLines(2)
+            .textOverflow({ overflow: TextOverflow.Ellipsis })
+            .padding({ left: 14, right: 14, top: 6, bottom: 6 })
+            .backgroundBlurStyle(BlurStyle.COMPONENT_THICK)
+            .backgroundColor('#8C0B0B0F')
+            .border({ width: 0.5, color: '#26FFFFFF' })
+            .borderRadius(12)
+            .margin({ left: 20, right: 20 })
+        }
+        .width('100%')
+        .alignItems(HorizontalAlign.Center)
+        .margin({ bottom: 236 })
+        .hitTestBehavior(HitTestMode.None)
       }
       // 底部压一层三段平滑渐变，保证文字在亮画面上也看得清（不挡画面中间）
       Column()
@@ -1025,6 +1214,40 @@ export struct ShortsView {
         })
         .hitTestBehavior(HitTestMode.None)
       Column({ space: 8 }) {
+        // 章节短标题 + 桥段融合标签：每条片段常驻显示，不再 2.2s 自动消失
+        if ((it.chapter_title !== undefined && it.chapter_title.length > 0) ||
+          (it.plot_tags !== undefined && it.plot_tags.length > 0)) {
+          Flex({ wrap: FlexWrap.Wrap, alignItems: ItemAlign.Center }) {
+            if (it.chapter_title !== undefined && it.chapter_title.length > 0) {
+              Text(`✦ ${it.chapter_title}`)
+                .fontSize(10.5)
+                .fontColor('#F2FFFFFF')
+                .maxLines(1)
+                .textOverflow({ overflow: TextOverflow.Ellipsis })
+                .constraintSize({ maxWidth: '72%' })
+                .padding({ left: 9, right: 9, top: 3, bottom: 3 })
+                .margin({ right: 6, bottom: 4 })
+                .backgroundBlurStyle(BlurStyle.COMPONENT_THICK)
+                .backgroundColor('#590B0B0F')
+                .border({ width: 0.5, color: '#38FFFFFF' })
+                .borderRadius(10)
+            }
+            if (it.plot_tags !== undefined && it.plot_tags.length > 0) {
+              ForEach(it.plot_tags.slice(0, 3), (pt: string, pIdx: number) => {
+                Text(`# ${pt}`)
+                  .fontSize(10)
+                  .fontColor(Theme.ACCENT_INK)
+                  .padding({ left: 8, right: 8, top: 3, bottom: 3 })
+                  .margin({ right: 6, bottom: 4 })
+                  .backgroundColor('#730B0B0F')
+                  .border({ width: 0.5, color: Theme.inkAlpha(0.45) })
+                  .borderRadius(9)
+              }, (pt: string, pIdx: number) => `spt-${it.meta_id}-${i}-${pIdx}`)
+            }
+          }
+          .width('100%')
+          .padding({ right: 54 })
+        }
         // 番号兼作「去详情」的入口（用户 22:06：看中了的片段要能跳详情页）
         Row({ space: 8 }) {
           Text(it.number)
@@ -1393,20 +1616,46 @@ export struct ShortsView {
    */
   @Builder
   ScopeCapsule() {
-    GlassCapsule({
-      label: '⋯',
-      fs: 18,
-      padH: 14,
-      padV: 7,
-      radius: 18,
-      tint: '#2E000000',
-      // 负一屏是全屏叠层（系统栏都隐藏了），内容区挂 systemMaterial 不出像素——
-      // 这里走 GlassCapsule 自己的半透明兜底玻璃，不传 mat。
-      onTap: () => {
-        router.pushUrl({ url: 'pages/ShortsSettingsPage' });
+    Row({ space: 8 }) {
+      // 统一高度 34vp / 圆角 17 / 液态玻璃描边风格
+      Row() {
+        Text('⋯')
+          .fontSize(15)
+          .fontWeight(FontWeight.Bold)
+          .fontColor('#F2FFFFFF')
       }
-    })
-      .margin({ top: 48, left: 16 })
+      .width(34)
+      .height(34)
+      .justifyContent(FlexAlign.Center)
+      .backgroundBlurStyle(BlurStyle.COMPONENT_THICK)
+      .backgroundColor('#330B0B0F')
+      .border({ width: 0.65, color: '#3DFFFFFF' })
+      .borderRadius(17)
+      .shadow({ radius: 10, color: '#59000000', offsetY: 2 })
+      .onClick(() => {
+        router.pushUrl({ url: 'pages/ShortsSettingsPage' });
+      })
+
+      Row({ space: 5 }) {
+        Text(this.paceLabel())
+          .fontSize(12)
+          .fontWeight(FontWeight.Medium)
+          .fontColor(this.paceMode === 'auto' ? '#F2FFFFFF' : Theme.ACCENT_INK)
+      }
+      .height(34)
+      .padding({ left: 13, right: 13 })
+      .justifyContent(FlexAlign.Center)
+      .backgroundBlurStyle(BlurStyle.COMPONENT_THICK)
+      .backgroundColor(this.paceMode === 'auto' ? '#330B0B0F' : Theme.accentAlpha(0.32))
+      .border({ width: 0.65, color: this.paceMode === 'auto' ? '#3DFFFFFF' : Theme.inkAlpha(0.5) })
+      .borderRadius(17)
+      .shadow({ radius: 10, color: '#59000000', offsetY: 2 })
+      .onClick(() => {
+        this.cyclePace();
+      })
+    }
+    .alignItems(VerticalAlign.Center)
+    .margin({ top: 48, left: 16 })
   }
 
   build() {
@@ -1436,12 +1685,22 @@ export struct ShortsView {
         .height('100%')
         .onChange((index: number) => {
           console.info(`[amane] shorts onChange index=${index} idx=${this.idx}`);
+          // Phase 2b：快跳检测 —— 连续 2 条在 <2s 内滑走，自动给下批开启 boost_heat=1 直跳高潮
+          const nowMs: number = Date.now();
+          if (this.clipEnteredAt > 0 && nowMs - this.clipEnteredAt < 2000) {
+            this.fastSkipStreak = this.fastSkipStreak + 1;
+            if (this.fastSkipStreak >= 2) {
+              SHORTS_BOOST_HEAT = 1;
+            }
+          } else {
+            this.fastSkipStreak = 0;
+          }
+          this.clipEnteredAt = nowMs;
           // 换一条就把「头像失败」的清掉重试（见 retryFaces）：一次抖动不该让这位演员
           // 在这一整场会话里都只剩首字。
           this.retryFaces();
           if (index !== this.idx) {
-            this.idx = index;
-            this.openAt(index);
+            this.switchToIndex(index);
           }
         })
       }

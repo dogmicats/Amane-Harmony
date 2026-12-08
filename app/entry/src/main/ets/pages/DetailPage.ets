@@ -11,7 +11,7 @@ import { cachePut } from '../common/PageCache';
 import { Store } from '../common/Store';
 import { Theme } from '../common/Theme';
 import {
-  CommentItem, DetailParams, ItemDetail, LibraryInfo, MediaFile, MediaItem, PlayerParams, StreamItem,
+  CommentItem, DetailParams, ItemDetail, LibraryInfo, MediaFile, MediaItem, MediaPalette, PlayerParams, StreamItem,
   StreamList
 } from '../common/Types';
 import { clock, runtimeText, scoreText, sizeText, dateText } from '../common/Util';
@@ -44,6 +44,11 @@ import { PendingQueue } from '../common/PendingQueue';
 
 import { CommentSheet, commentPreview } from '../view/CommentSheet';
 import { PlayerView } from '../view/PlayerView';
+import { PlotChaptersBlock } from '../view/PlotChaptersBlock';
+import {
+  ChaptersPayload, MediaChapter, PlotTagItem, PlotTagPageParams, StoryModeParams,
+  fetchChapters, formatMs
+} from '../common/ChaptersApi';
 
 /** `/api/user/stream-choice` 的回包（2.6.1.14）。 */
 interface StreamChoiceResult {
@@ -120,6 +125,8 @@ export struct DetailPage {
   private pendingAuto: boolean = false;
   /** 沉浸光效强度（0 关 / 1 轻 / 2 强），见 `view/Fx.ets`。 */
   @StorageProp('amaneFx') fx: number = 2;
+  /** 3.0 一片一色动态氛围光总开关。 */
+  @StorageProp('amaneAmbientGlass') ambientOn: boolean = true;
   /** 「从横屏转回竖屏」时高亮评分区（第 3 条：不弹窗）。 */
   @State rateHint: boolean = false;
   @State facets: ItemFacets = emptyItemFacets();
@@ -178,9 +185,41 @@ export struct DetailPage {
   @State morphH: number = 148;
   @State morphR: number = 12;
   @StorageProp('amaneTopInset') topInset: number = 30;
-  /** 一片一色（2.6.1.18）：这张海报的主色 / 第二色。空串 = 没取到，各处退回主题色。 */
+  /** 一片一色（2.6.1.18 → 3.0 动态氛围四色盘）：dominant / secondary / muted_bg / glow / on_dominant。 */
   @State tint: string = '';
   @State tint2: string = '';
+  @State palBg: string = '';
+  @State palGlow: string = '';
+  @State palOnDom: string = '';
+  @State ambientScrollFade: number = 1;
+  @State hasChapters: boolean = false;
+  @State overviewChapters: MediaChapter[] = [];
+  @State overviewPlotTags: PlotTagItem[] = [];
+  private overviewChapMid: number = 0;
+  /** 详情页横向分栏：overview(概览) | chapters(剧情章节) | stills(剧照) | manage(评价与文件) */
+  @State detailTab: string = 'overview';
+  /** 记录子横向滚动条（如相似影片/亮点条）的触摸时刻，避免横滑卡片误触切页。 */
+  private childHScrollAt: number = 0;
+
+  private tabOrder(): string[] {
+    return this.allStills().length > 0
+      ? ['overview', 'chapters', 'stills', 'manage']
+      : ['overview', 'chapters', 'manage'];
+  }
+
+  private stepDetailTab(delta: number): void {
+    const order: string[] = this.tabOrder();
+    const cur: number = order.indexOf(this.detailTab);
+    if (cur < 0) {
+      return;
+    }
+    const next: number = cur + delta;
+    if (next < 0 || next >= order.length) {
+      return;
+    }
+    Haptics.tap();
+    this.detailTab = order[next];
+  }
   private tintTried: boolean = false;
   @State heroScale: number = 0.3;
   @State heroFade: number = 1;
@@ -508,6 +547,7 @@ export struct DetailPage {
       files: files, marks: this.detail.marks, stills: this.allStills(),
       still_ratios: this.mergedRatios(), still_likes: likes,
       comments: this.detail.comments,
+      palette: this.detail.palette
     };
     return d;
   }
@@ -787,6 +827,16 @@ export struct DetailPage {
    * 不 await：取色慢不该拖住详情主体。
    */
   private loadTint(): void {
+    if (!this.ambientOn) {
+      return;
+    }
+    // 3.0 优先直接使用服务端预提取的四色 OKLCH 色盘（首帧同步上色）
+    const p: MediaPalette | undefined = this.detail.palette;
+    if (p !== undefined && p.dominant.length === 7) {
+      this.tintTried = true;
+      this.applyPalette(p);
+      return;
+    }
     if (this.tintTried) {
       return;
     }
@@ -815,14 +865,51 @@ export struct DetailPage {
     });
   }
 
-  private applyTint(accent: string): void {
-    this.tint = accent;
-    this.tint2 = ArtColor.second(accent);
+  private applyPalette(p: MediaPalette): void {
+    const dom: string = p.dominant;
+    const sec: string = p.secondary.length === 7 ? p.secondary : ArtColor.second(dom);
+    const bg: string = p.muted_bg.length === 7 ? p.muted_bg : ArtColor.mutedBg(dom);
+    const glow: string = p.glow.length === 7 ? p.glow : ArtColor.glowOf(dom);
+    const onDom: string = (p.on_dominant !== undefined && p.on_dominant.length === 7)
+      ? p.on_dominant : ArtColor.contrastOn(dom);
+    animateTo({ duration: 450, curve: Curve.EaseInOut }, () => {
+      this.tint = dom;
+      this.tint2 = sec;
+      this.palBg = bg;
+      this.palGlow = glow;
+      this.palOnDom = onDom;
+    });
   }
 
-  /** 当前页的环境色：取不到就用主题强调色，调用处不必写三元。 */
+  private applyTint(accent: string): void {
+    animateTo({ duration: 450, curve: Curve.EaseInOut }, () => {
+      this.tint = accent;
+      this.tint2 = ArtColor.second(accent);
+      this.palBg = ArtColor.mutedBg(accent);
+      this.palGlow = ArtColor.glowOf(accent);
+      this.palOnDom = ArtColor.contrastOn(accent);
+    });
+  }
+
+  /** 当前页的环境主色：关掉开关或取不到就退回主题强调色。 */
   private tintColor(): string {
-    return this.tint.length > 0 ? this.tint : Theme.ACCENT;
+    return this.ambientOn && this.tint.length > 0 ? this.tint : Theme.ACCENT;
+  }
+
+  private palSecColor(): string {
+    return this.ambientOn && this.tint2.length > 0 ? this.tint2 : Theme.ACCENT2;
+  }
+
+  private palBgColor(): string {
+    return this.ambientOn && this.palBg.length > 0 ? this.palBg : Theme.BG;
+  }
+
+  private palGlowColor(): string {
+    return this.ambientOn && this.palGlow.length > 0 ? this.palGlow : Theme.ACCENT_INK;
+  }
+
+  private palOnDomColor(): string {
+    return this.ambientOn && this.palOnDom.length > 0 ? this.palOnDom : Theme.ON_ACCENT;
   }
 
   /** 封面地址：刮削海报 → 我截的关键帧（R25）→ 空。 */
@@ -949,17 +1036,11 @@ export struct DetailPage {
    *
    * 标签名与服务端 `pending_pick.json` 的 `tags` 必须一致，否则这里永远不显示。
    */
-  private async loadPendingState(): Promise<void> {
+  private async applyPendingFromFacets(f: ItemFacets): Promise<void> {
     if (BuildConfig.CHANNEL === 'public') {
       return;
     }
     try {
-      // 自己拉一份 facets，**不依赖页面里那块懒加载**：标签区块往往要滚到才加载，
-      // 而右上角这两个钮一进页面就得决定显示不显示（第一版等的是 this.facets，
-      // 结果用户进来什么都没有 —— 就是时序问题）。
-      const text: string = await httpGet(
-        `${Store.I.user}/api/user/item/${this.metaId}/facets`, Store.I.token);
-      const f: ItemFacets = safeItemFacets(JSON.parse(text) as ItemFacets);
       let hit: boolean = false;
       let ask: boolean = false;
       for (let i = 0; i < f.user_tags.length; i++) {
@@ -986,6 +1067,24 @@ export struct DetailPage {
       const decided: string = st === undefined || st === null ? '' : st.decision;
       this.pickWant = decided === 'want';
       this.pickSkip = decided === 'skip';
+    } catch (err) {
+      const e = err as BusinessError;
+      console.info(`[amane] pending state: ${e.code} ${e.message}`);
+    }
+  }
+
+  private async loadPendingState(): Promise<void> {
+    if (BuildConfig.CHANNEL === 'public') {
+      return;
+    }
+    if (this.facets.user_tags.length > 0 || BuildConfig.ENABLE_FACETS) {
+      return;
+    }
+    try {
+      const text: string = await httpGet(
+        `${Store.I.user}/api/user/item/${this.metaId}/facets`, Store.I.token);
+      const f: ItemFacets = safeItemFacets(JSON.parse(text) as ItemFacets);
+      await this.applyPendingFromFacets(f);
     } catch (err) {
       const e = err as BusinessError;
       console.info(`[amane] pending state: ${e.code} ${e.message}`);
@@ -1154,10 +1253,6 @@ export struct DetailPage {
     this.tryReveal();
     // 一片一色：详情主体已经能显示，取色在后台跑（取到才变色，取不到就是主题色）
     this.loadTint();
-    // 「要 / 不要」：只有挂着待下载标签的片才需要问服务端当前决策（其余一个请求都不发）
-    this.loadPendingState();
-    // 从观看记录 / 弹幕 / 截帧点进来的「直接开播」：详情就绪后再起播，
-    // 这样页面一渲染就是「顶部已经在放」，切回竖屏也还有详情可看（第 8 条）。
     if (this.pendingAuto && this.detail.id > 0) {
       this.pendingAuto = false;
       if (this.pKey.length === 0 && this.detail.files.length === 1) {
@@ -1165,14 +1260,16 @@ export struct DetailPage {
       }
       this.playerOn = true;
     }
-    // 分类归属（系列 / 标签 id）单独一次请求，失败不影响详情主体
+    // 分类归属与待下载状态共享同一次 /facets 请求，消除重复拉取
     if (BuildConfig.ENABLE_FACETS) {
       this.loadFacets();
+    } else {
+      this.loadPendingState();
     }
     // 相似影片也是附加块：不 await，详情先显示完再补出来
     this.loadSimilar();
-    // 2.5.5：探一次本地覆盖层在不在（老服务端 404 → 隐藏编辑/换封面）
-    this.probeMeta();
+    // 服务端 3.0 已内建覆盖层，免额外 /meta_override 探测请求（旧端出错时静默降级）
+    this.metaOk = true;
   }
 
   /**
@@ -1365,6 +1462,15 @@ export struct DetailPage {
     this.myRating = detail.my_rating === undefined ? 0 : detail.my_rating;
     this.collectionIds = detail.collection_ids === undefined ? [] : detail.collection_ids;
     this.watchLater = detail.watch_later === true;
+    if (detail.has_chapters === true) {
+      this.hasChapters = true;
+      this.loadOverviewChapters(detail.id);
+    } else {
+      this.hasChapters = false;
+      this.overviewChapters = [];
+      this.overviewPlotTags = [];
+      this.overviewChapMid = 0;
+    }
     this.myComment = '';
     for (let i = 0; i < detail.comments.length; i++) {
       if (detail.comments[i].mine === true) {
@@ -1402,7 +1508,9 @@ export struct DetailPage {
     try {
       const text: string = await httpGet(
         `${Store.I.user}/api/user/item/${this.metaId}/facets`, Store.I.token);
-      this.facets = safeItemFacets(JSON.parse(text) as ItemFacets);
+      const parsed: ItemFacets = safeItemFacets(JSON.parse(text) as ItemFacets);
+      this.facets = parsed;
+      this.applyPendingFromFacets(parsed);
     } catch (err) {
       const e = err as BusinessError;
       console.error(`[amane] item facets: ${e.code} ${e.message}`);
@@ -1447,6 +1555,26 @@ export struct DetailPage {
       this.playFile(`f${only.id}`, slash >= 0 ? only.path.substring(slash + 1) : only.path);
     } else {
       this.playFile('', '');
+    }
+  }
+
+  private async loadOverviewChapters(mid: number): Promise<void> {
+    if (mid <= 0 || this.overviewChapMid === mid) {
+      return;
+    }
+    this.overviewChapMid = mid;
+    try {
+      const res: ChaptersPayload = await fetchChapters(mid);
+      if (this.metaId !== mid) {
+        return;
+      }
+      this.overviewChapters = Array.isArray(res.chapters) ? res.chapters : [];
+      this.overviewPlotTags = Array.isArray(res.tags) ? res.tags : [];
+      if (this.overviewChapters.length > 0) {
+        this.hasChapters = true;
+      }
+    } catch (e) {
+      // 静默降级：保留亮点条
     }
   }
 
@@ -2358,7 +2486,7 @@ export struct DetailPage {
       .padding({ left: 14, right: 14, top: 11, bottom: 11 })
       .backgroundColor(Theme.CARD)
       .borderRadius(14)
-      .border({ width: 0.75, color: '#24FFFFFF' })
+      .border({ width: 0.75, color: this.ambientOn ? Theme.alphaOf(this.palGlowColor(), 0.34) : '#24FFFFFF' })
       .margin({ top: 14 })
     }
   }
@@ -2494,11 +2622,11 @@ export struct DetailPage {
                     Row({ space: 6 }) {
                       SymbolGlyph($r('sys.symbol.play_fill'))
                         .fontSize(14)
-                        .fontColor([Theme.ON_ACCENT])
+                        .fontColor([this.palOnDomColor()])
                       Text(this.resumable() ? `继续播放 · ${clock(this.detail.position)}` : this.playLabel())
                         .fontSize(14)
                         .fontWeight(FontWeight.Medium)
-                        .fontColor(Theme.ON_ACCENT)
+                        .fontColor(this.palOnDomColor())
                         .fontFeature('"tnum" 1')
                         .maxLines(1)
                         .textOverflow({ overflow: TextOverflow.Ellipsis })
@@ -2508,10 +2636,13 @@ export struct DetailPage {
                   .layoutWeight(1)
                   .height(44)
                   .backgroundColor(Color.Transparent)
-                  .linearGradient(Theme.ctaGradient())
-                  .border({ width: 0.75, color: '#38FFFFFF' })
+                  .linearGradient({
+                    angle: 120,
+                    colors: [[this.tintColor(), 0.0], [this.palSecColor(), 1.0]]
+                  })
+                  .border({ width: 0.75, color: Theme.alphaOf(this.palGlowColor(), 0.42) })
                   .borderRadius(22)
-                  .shadow({ radius: 16, color: Theme.accentAlpha(0.36), offsetX: 0, offsetY: 6 })
+                  .shadow({ radius: 18, color: Theme.alphaOf(this.tintColor(), 0.38), offsetX: 0, offsetY: 6 })
                   .onClick(() => {
                     this.play(false);
                   })
@@ -2538,6 +2669,39 @@ export struct DetailPage {
                     .borderRadius(22)
                     .onClick(() => {
                       this.play(true);
+                    })
+                  }
+
+                  // Phase 2a 故事模式：仅当该片已有剧情章节时出现
+                  if (this.hasChapters) {
+                    Button() {
+                      Row({ space: 4 }) {
+                        SymbolGlyph($r('sys.symbol.book_pages'))
+                          .fontSize(13)
+                          .fontColor([this.palGlowColor()])
+                        Text(this.detail.has_story === true ? '读小说' : '小说')
+                          .fontSize(12.5)
+                          .fontWeight(FontWeight.Medium)
+                          .fontColor(Theme.TEXT)
+                      }
+                      .alignItems(VerticalAlign.Center)
+                    }
+                    .width(74)
+                    .height(44)
+                    .backgroundBlurStyle(BlurStyle.COMPONENT_THICK)
+                    .backgroundColor(Theme.alphaOf(this.tintColor(), 0.16))
+                    .border({ width: 0.75, color: Theme.alphaOf(this.palGlowColor(), 0.42) })
+                    .borderRadius(22)
+                    .onClick(() => {
+                      const sp: StoryModeParams = {
+                        metaId: this.detail.id,
+                        title: this.detail.title,
+                        number: this.detail.number,
+                        fanart: this.detail.fanart,
+                        poster: this.detail.poster,
+                        palette: this.detail.palette
+                      };
+                      router.pushUrl({ url: 'pages/StoryModePage', params: sp });
                     })
                   }
                 }
@@ -2622,51 +2786,7 @@ export struct DetailPage {
               // 今日推荐理由：紧跟主按钮 —— 从推荐位进来的人第一眼就看到「为什么是它」
               this.ReasonCard()
 
-
-              // 公开扩展 ratings：我的评分。和头部那个上游站点评分隔开，两套数据互不覆盖。
-              if (BuildConfig.ENABLE_RATINGS) {
-                Column({ space: 6 }) {
-                  Row() {
-                    SectionHead({ title: '我的评分' })
-                    Blank()
-                    if (this.myRating > 0) {
-                      Text(`${this.myRating} 星 · ${rateLabel(this.myRating)}`)
-                        .fontSize(11)
-                        .fontColor(rateColor(this.myRating))
-                    } else {
-                      Text(this.rateHint ? '点这里打个分' : '还没打过分')
-                        .fontSize(11)
-                        .fontColor(this.rateHint ? Theme.ACCENT_INK : Theme.TEXT_DIM)
-                    }
-                  }
-                  .width('100%')
-                  RatingStars({
-                    metaId: this.metaId,
-                    score: this.myRating,
-                    showDesc: true,
-        onRate: (v: number) => {
-          this.myRating = v;
-          this.rateHint = false;
-          this.toast = v > 0 ? `已打分：${rateLabel(v)}` : '已清除评分';
-                      setTimeout(() => {
-                        this.toast = '';
-                      }, 1800);
-                    }
-                  })
-                }
-                .width('100%')
-                .padding({ left: 14, right: 14, top: 12, bottom: 12 })
-                .backgroundColor(this.rateHint ? '#1FFFC53D' : Theme.CARD)
-                .borderRadius(14)
-                .border({
-                  width: this.rateHint ? 1 : 0.75,
-                  color: this.rateHint ? '#66FFC53D' : '#1AFFFFFF'
-                })
-                .margin({ top: 16 })
-              }
-
-              // 公开扩展 actors：演员名变成可点 chip，直接进演员页；
-              // 关掉 ENABLE_ACTORS 时退回原来的纯文本，核心不残留扩展行为。
+              // 演员：高优入口常驻顶栏下方，无需翻页即可直达演员详情
               if (this.detail.actors.length > 0) {
                 if (BuildConfig.ENABLE_ACTORS) {
                   ActorChips({ metaId: this.metaId, names: this.detail.actors })
@@ -2679,83 +2799,456 @@ export struct DetailPage {
                       .width('100%')
                   }
                   .alignItems(HorizontalAlign.Start)
-                  .margin({ top: 14 })
+                  .margin({ top: 12 })
                 }
               }
 
-              // 公开扩展 highlights：影片亮点（片子里随机位置的抽帧缩略图，点图从该处起播）。
-              // 服务端抽不到帧（没 ffmpeg / 文件不在线）时组件自己整块隐藏，核心页面不受影响。
-              if (BuildConfig.ENABLE_HIGHLIGHTS && this.detail.files.length > 0) {
-                HighlightStrip({
-                  metaId: this.metaId,
-                  onPick: (t: number, fileKey: string, fileName: string) => {
-                    this.playAt(t, fileKey, fileName);
+              // 详情页横向导航页签栏（底线指示器风格，与下方标签胶囊清晰区隔，一眼认出是横向切页）
+              Column() {
+                Row() {
+                  // 页签 1：概览
+                  Column({ space: 6 }) {
+                    Text('概览')
+                      .fontSize(this.detailTab === 'overview' ? 14.5 : 13.5)
+                      .fontWeight(this.detailTab === 'overview' ? FontWeight.Bold : FontWeight.Normal)
+                      .fontColor(this.detailTab === 'overview' ? '#FFFFFF' : '#8AFFFFFF')
+                      .maxLines(1)
+                    Column()
+                      .width(this.detailTab === 'overview' ? 24 : 0)
+                      .height(2.5)
+                      .borderRadius(1.5)
+                      .backgroundColor(this.tintColor())
+                      .shadow(this.detailTab === 'overview'
+                        ? { radius: 8, color: this.tintColor(), offsetX: 0, offsetY: 0 }
+                        : { radius: 0, color: '#00000000', offsetX: 0, offsetY: 0 })
+                      .animation({ duration: 180, curve: Curve.EaseOut })
                   }
-                })
-              }
+                  .layoutWeight(1)
+                  .padding({ top: 8, bottom: 2 })
+                  .alignItems(HorizontalAlign.Center)
+                  .onClick(() => {
+                    Haptics.tap();
+                    this.detailTab = 'overview';
+                  })
 
-              // 私有扩展：手动入库状态卡（2.4.5 起与收藏解耦，不再自动触发）
+                  // 页签 2：剧情章节
+                  Column({ space: 6 }) {
+                    Row({ space: 3 }) {
+                      Text('章节')
+                        .fontSize(this.detailTab === 'chapters' ? 14.5 : 13.5)
+                        .fontWeight(this.detailTab === 'chapters' ? FontWeight.Bold : FontWeight.Normal)
+                        .fontColor(this.detailTab === 'chapters' ? '#FFFFFF' : '#8AFFFFFF')
+                        .maxLines(1)
+                      if (this.hasChapters) {
+                        Column()
+                          .width(5)
+                          .height(5)
+                          .borderRadius(2.5)
+                          .backgroundColor(this.tintColor())
+                          .margin({ bottom: 6 })
+                      }
+                    }
+                    .alignItems(VerticalAlign.Center)
+                    Column()
+                      .width(this.detailTab === 'chapters' ? 24 : 0)
+                      .height(2.5)
+                      .borderRadius(1.5)
+                      .backgroundColor(this.tintColor())
+                      .shadow(this.detailTab === 'chapters'
+                        ? { radius: 8, color: this.tintColor(), offsetX: 0, offsetY: 0 }
+                        : { radius: 0, color: '#00000000', offsetX: 0, offsetY: 0 })
+                      .animation({ duration: 180, curve: Curve.EaseOut })
+                  }
+                  .layoutWeight(1)
+                  .padding({ top: 8, bottom: 2 })
+                  .alignItems(HorizontalAlign.Center)
+                  .onClick(() => {
+                    Haptics.tap();
+                    this.detailTab = 'chapters';
+                  })
 
-              // 公开扩展 facets：所属系列（名称 + 同系列片数，点进系列影片墙）
-              if (BuildConfig.ENABLE_FACETS && this.facets.series.name.length > 0) {
-                Column() {
-                  SeriesCard({
-                    series: this.facets.series,
-                    studioName: this.facets.studio.name
+                  // 页签 3：剧照（有剧照时显示）
+                  if (this.allStills().length > 0) {
+                    Column({ space: 6 }) {
+                      Row({ space: 3 }) {
+                        Text('剧照')
+                          .fontSize(this.detailTab === 'stills' ? 14.5 : 13.5)
+                          .fontWeight(this.detailTab === 'stills' ? FontWeight.Bold : FontWeight.Normal)
+                          .fontColor(this.detailTab === 'stills' ? '#FFFFFF' : '#8AFFFFFF')
+                          .maxLines(1)
+                        Text(`${this.allStills().length}`)
+                          .fontSize(10)
+                          .fontColor(this.detailTab === 'stills' ? Theme.ACCENT_INK : '#66FFFFFF')
+                          .margin({ bottom: 3 })
+                      }
+                      .alignItems(VerticalAlign.Bottom)
+                      Column()
+                        .width(this.detailTab === 'stills' ? 24 : 0)
+                        .height(2.5)
+                        .borderRadius(1.5)
+                        .backgroundColor(this.tintColor())
+                        .shadow(this.detailTab === 'stills'
+                          ? { radius: 8, color: this.tintColor(), offsetX: 0, offsetY: 0 }
+                          : { radius: 0, color: '#00000000', offsetX: 0, offsetY: 0 })
+                        .animation({ duration: 180, curve: Curve.EaseOut })
+                    }
+                    .layoutWeight(1)
+                    .padding({ top: 8, bottom: 2 })
+                    .alignItems(HorizontalAlign.Center)
+                    .onClick(() => {
+                      Haptics.tap();
+                      this.detailTab = 'stills';
+                    })
+                  }
+
+                  // 页签 4：评价与文件
+                  Column({ space: 6 }) {
+                    Row({ space: 3 }) {
+                      Text('评价·文件')
+                        .fontSize(this.detailTab === 'manage' ? 14.5 : 13.5)
+                        .fontWeight(this.detailTab === 'manage' ? FontWeight.Bold : FontWeight.Normal)
+                        .fontColor(this.detailTab === 'manage' ? '#FFFFFF' : '#8AFFFFFF')
+                        .maxLines(1)
+                      if (this.detail.comments.length + this.detail.files.length > 0) {
+                        Text(`${this.detail.comments.length + this.detail.files.length}`)
+                          .fontSize(10)
+                          .fontColor(this.detailTab === 'manage' ? Theme.ACCENT_INK : '#66FFFFFF')
+                          .margin({ bottom: 3 })
+                      }
+                    }
+                    .alignItems(VerticalAlign.Bottom)
+                    Column()
+                      .width(this.detailTab === 'manage' ? 24 : 0)
+                      .height(2.5)
+                      .borderRadius(1.5)
+                      .backgroundColor(this.tintColor())
+                      .shadow(this.detailTab === 'manage'
+                        ? { radius: 8, color: this.tintColor(), offsetX: 0, offsetY: 0 }
+                        : { radius: 0, color: '#00000000', offsetX: 0, offsetY: 0 })
+                      .animation({ duration: 180, curve: Curve.EaseOut })
+                  }
+                  .layoutWeight(1)
+                  .padding({ top: 8, bottom: 2 })
+                  .alignItems(HorizontalAlign.Center)
+                  .onClick(() => {
+                    Haptics.tap();
+                    this.detailTab = 'manage';
                   })
                 }
                 .width('100%')
-                .margin({ top: 16 })
-              }
+                .alignItems(VerticalAlign.Bottom)
 
-              // 标签：装了 facets 扩展就是可点 chip，能顺着一个标签看下去；
-              // 没装（public 精简部署）时退回纯文本 chip，核心行为不变
-              if (BuildConfig.ENABLE_FACETS
-                && (this.facets.tags.length > 0 || this.facets.user_tags.length > 0
-                  || this.facets.directors.length > 0)) {
-                FacetTagChips({
-                  tags: this.facets.tags,
-                  userTags: this.facets.user_tags,
-                  directors: this.facets.directors,
-                  studio: this.facets.studio,
-                  prefix: this.facets.prefix
-                })
-              } else if (this.detail.tags.length > 0) {
-                Flex({ wrap: FlexWrap.Wrap }) {
-                  ForEach(this.detail.tags, (tag: string) => {
-                    this.Chip(tag)
-                  }, (tag: string) => `tag-${tag}`)
+                // 底部分隔发丝线：建立明确的页签结构边界
+                Column()
+                  .width('100%')
+                  .height(0.6)
+                  .backgroundColor('#24FFFFFF')
+              }
+              .width('100%')
+              .margin({ top: 14, bottom: 6 })
+
+              // 详情页下方内容区：支持左右滑动平滑切换「概览 / 章节 / 剧照 / 评价·文件」
+              Column() {
+              // 分栏 1：章节与视觉小说（保持组件轻量按需渲染）
+              if (this.detailTab === 'chapters') {
+                Column() {
+                  PlotChaptersBlock({
+                    metaId: this.metaId,
+                    accentColor: this.tintColor(),
+                    glowColor: this.palGlowColor(),
+                    onJump: (sec: number) => {
+                      this.startAt = Math.max(0, sec);
+                      this.play(false);
+                    },
+                    onOpenStory: () => {
+                      const sp: StoryModeParams = {
+                        metaId: this.detail.id,
+                        title: this.detail.title,
+                        number: this.detail.number,
+                        fanart: this.detail.fanart,
+                        poster: this.detail.poster,
+                        palette: this.detail.palette
+                      };
+                      router.pushUrl({ url: 'pages/StoryModePage', params: sp });
+                    },
+                    onReady: (has: boolean) => {
+                      this.hasChapters = has;
+                      if (has && this.overviewChapters.length === 0) {
+                        this.overviewChapMid = 0;
+                        this.loadOverviewChapters(this.metaId);
+                      }
+                    },
+                    onHScrollTouch: () => {
+                      this.childHScrollAt = Date.now();
+                    }
+                  })
                 }
                 .width('100%')
-                .margin({ top: 14 })
+                .transition(TransitionEffect.OPACITY.animation({ duration: 220, curve: Curve.EaseOut }))
               }
 
-              // 本片字幕的入口已经挪到标题区右侧（评分/标记那一行），这里不再重复放。
-
-              // 简介
-              if (this.detail.plot.length > 0) {
-                Column({ space: 6 }) {
-                  SectionHead({ title: '简介' })
-                  Text(this.detail.plot)
-                    .fontSize(12)
-                    .fontColor(Theme.TEXT_DIM)
-                    .lineHeight(19)
-                    .maxLines(this.expanded ? 40 : 4)
-                    .textOverflow({ overflow: TextOverflow.Ellipsis })
+              // 分栏 2：概览（已拆解章节 → 剧情章节速览横带 + 桥段标签；未拆解 → 自动降级为亮点抽帧条）
+              if (this.detailTab === 'overview') {
+                if (this.hasChapters && this.overviewChapters.length > 0) {
+                  Column({ space: 8 }) {
+                    Row({ space: 8 }) {
+                      Text(`剧情章节 · ${this.overviewChapters.length} 幕`)
+                        .fontSize(14)
+                        .fontWeight(FontWeight.Bold)
+                        .fontColor(Theme.TEXT)
+                      Blank()
+                      Row({ space: 4 }) {
+                        SymbolGlyph($r('sys.symbol.book_pages'))
+                          .fontSize(11)
+                          .fontColor([this.palGlowColor()])
+                        Text('视觉小说')
+                          .fontSize(11)
+                          .fontWeight(FontWeight.Medium)
+                          .fontColor(Theme.ACCENT_INK)
+                      }
+                      .padding({ left: 9, right: 9, top: 4, bottom: 4 })
+                      .backgroundColor(Theme.accentAlpha(0.16))
+                      .border({ width: 0.5, color: Theme.inkAlpha(0.36) })
+                      .borderRadius(11)
+                      .onClick(() => {
+                        const sp: StoryModeParams = {
+                          metaId: this.detail.id,
+                          title: this.detail.title,
+                          number: this.detail.number,
+                          fanart: this.detail.fanart,
+                          poster: this.detail.poster,
+                          palette: this.detail.palette
+                        };
+                        router.pushUrl({ url: 'pages/StoryModePage', params: sp });
+                      })
+                    }
                     .width('100%')
-                  Text(this.expanded ? '收起' : '展开')
-                    .fontSize(11)
-                    .fontColor(Theme.ACCENT_INK)
-                    .onClick(() => {
-                      this.expanded = !this.expanded;
+                    .alignItems(VerticalAlign.Center)
+
+                    Scroll() {
+                      Row({ space: 10 }) {
+                        ForEach(this.overviewChapters, (ch: MediaChapter) => {
+                          Stack({ alignContent: Alignment.BottomStart }) {
+                            if (ch.thumb.length > 0) {
+                              Image(Store.I.img(ch.thumb))
+                                .width(176)
+                                .height(102)
+                                .objectFit(ImageFit.Cover)
+                                .borderRadius(10)
+                                .backgroundColor(Theme.CARD)
+                            } else {
+                              Column()
+                                .width(176)
+                                .height(102)
+                                .borderRadius(10)
+                                .backgroundColor(Theme.CARD_HI)
+                            }
+                            Column()
+                              .width(176)
+                              .height(102)
+                              .borderRadius(10)
+                              .linearGradient({
+                                angle: 180,
+                                colors: [['#00000000', 0.25], ['#D80B0B10', 1.0]]
+                              })
+                            Row({ space: 4 }) {
+                              Text(formatMs(ch.start_ms))
+                                .fontSize(9.5)
+                                .fontWeight(FontWeight.Medium)
+                                .fontColor('#F2FFFFFF')
+                                .fontFeature('"tnum" 1')
+                                .padding({ left: 5, right: 5, top: 2, bottom: 2 })
+                                .backgroundColor('#8A0B0B10')
+                                .borderRadius(5)
+                              if (ch.kind === 'nsfw') {
+                                Text('高能')
+                                  .fontSize(9)
+                                  .fontWeight(FontWeight.Medium)
+                                  .fontColor('#FF9EBC')
+                                  .padding({ left: 5, right: 5, top: 2, bottom: 2 })
+                                  .backgroundColor('#80380B1C')
+                                  .borderRadius(5)
+                              }
+                            }
+                            .position({ left: 7, top: 7 })
+                            Text(ch.title)
+                              .fontSize(11.5)
+                              .fontWeight(FontWeight.Medium)
+                              .fontColor('#FFFFFF')
+                              .maxLines(1)
+                              .textOverflow({ overflow: TextOverflow.Ellipsis })
+                              .width(160)
+                              .padding({ left: 8, right: 8, bottom: 7 })
+                          }
+                          .width(176)
+                          .height(102)
+                          .border({ width: 0.5, color: '#24FFFFFF' })
+                          .borderRadius(10)
+                          .clip(true)
+                          .onClick(() => {
+                            this.startAt = Math.max(0, Math.floor(ch.start_ms / 1000));
+                            this.play(false);
+                          })
+                        }, (ch: MediaChapter) => `ovc-${this.metaId}-${ch.idx}`)
+                      }
+                    }
+                    .scrollable(ScrollDirection.Horizontal)
+                    .scrollBar(BarState.Off)
+                    .width('100%')
+                    .onTouch((ev: TouchEvent) => {
+                      if (ev.type === TouchType.Down || ev.type === TouchType.Move) {
+                        this.childHScrollAt = Date.now();
+                      }
                     })
+
+                    if (this.overviewPlotTags.length > 0) {
+                      Flex({ wrap: FlexWrap.Wrap }) {
+                        ForEach(this.overviewPlotTags, (pt: PlotTagItem) => {
+                          Text(`# ${pt.name}`)
+                            .fontSize(10.5)
+                            .fontColor(Theme.ACCENT_INK)
+                            .padding({ left: 8, right: 8, top: 3.5, bottom: 3.5 })
+                            .backgroundColor(Theme.accentAlpha(0.14))
+                            .border({ width: 0.5, color: Theme.inkAlpha(0.32) })
+                            .borderRadius(10)
+                            .margin({ right: 6, bottom: 5 })
+                            .onClick(() => {
+                              const pp: PlotTagPageParams = { tagId: pt.id, tagName: pt.name };
+                              router.pushUrl({ url: 'pages/PlotTagPage', params: pp });
+                            })
+                        }, (pt: PlotTagItem) => `ovpt-${pt.id}`)
+                      }
+                      .width('100%')
+                    }
+                  }
+                  .width('100%')
+                  .alignItems(HorizontalAlign.Start)
+                } else if (!this.hasChapters && BuildConfig.ENABLE_HIGHLIGHTS && this.detail.files.length > 0) {
+                  // 尚未拆解章节时自动降级展示亮点抽帧条，并提供一键切到章节页拆解入口
+                  Column({ space: 4 }) {
+                    HighlightStrip({
+                      metaId: this.metaId,
+                      onPick: (t: number, fileKey: string, fileName: string) => {
+                        this.playAt(t, fileKey, fileName);
+                      }
+                    })
+                    Row() {
+                      Blank()
+                      Text('拆解章节 ›')
+                        .fontSize(11)
+                        .fontColor(Theme.ACCENT_INK)
+                        .onClick(() => {
+                          this.detailTab = 'chapters';
+                        })
+                    }
+                    .width('100%')
+                  }
+                  .width('100%')
+                  .onTouch((ev: TouchEvent) => {
+                    if (ev.type === TouchType.Down || ev.type === TouchType.Move) {
+                      this.childHScrollAt = Date.now();
+                    }
+                  })
                 }
-                .alignItems(HorizontalAlign.Start)
-                .margin({ top: 14 })
+
+                // 简介
+                if (this.detail.plot.length > 0) {
+                  Column({ space: 6 }) {
+                    SectionHead({ title: '简介' })
+                    Text(this.detail.plot)
+                      .fontSize(12)
+                      .fontColor(Theme.TEXT_DIM)
+                      .lineHeight(19)
+                      .maxLines(this.expanded ? 40 : 4)
+                      .textOverflow({ overflow: TextOverflow.Ellipsis })
+                      .width('100%')
+                    Text(this.expanded ? '收起' : '展开')
+                      .fontSize(11)
+                      .fontColor(Theme.ACCENT_INK)
+                      .onClick(() => {
+                        this.expanded = !this.expanded;
+                      })
+                  }
+                  .alignItems(HorizontalAlign.Start)
+                  .margin({ top: 14 })
+                }
+
+                // 公开扩展 facets：所属系列
+                if (BuildConfig.ENABLE_FACETS && this.facets.series.name.length > 0) {
+                  Column() {
+                    SeriesCard({
+                      series: this.facets.series,
+                      studioName: this.facets.studio.name
+                    })
+                  }
+                  .width('100%')
+                  .margin({ top: 14 })
+                }
+
+                // 标签
+                if (BuildConfig.ENABLE_FACETS
+                  && (this.facets.tags.length > 0 || this.facets.user_tags.length > 0
+                    || this.facets.directors.length > 0)) {
+                  FacetTagChips({
+                    tags: this.facets.tags,
+                    userTags: this.facets.user_tags,
+                    directors: this.facets.directors,
+                    studio: this.facets.studio,
+                    prefix: this.facets.prefix
+                  })
+                } else if (this.detail.tags.length > 0) {
+                  Flex({ wrap: FlexWrap.Wrap }) {
+                    ForEach(this.detail.tags, (tag: string) => {
+                      this.Chip(tag)
+                    }, (tag: string) => `tag-${tag}`)
+                  }
+                  .width('100%')
+                  .margin({ top: 14 })
+                }
+
+                // 相似影片
+                if (this.similar.length > 0) {
+                  Column({ space: 10 }) {
+                    Row({ space: 8 }) {
+                      SectionHead({ title: '相似影片', count: `${this.similar.length}` })
+                      Blank()
+                      Text('往右滑 ›')
+                        .fontSize(10)
+                        .fontColor(Theme.TEXT_DIM)
+                    }
+                    .width('100%')
+
+                    Scroll() {
+                      Row({ space: 10 }) {
+                        ForEach(this.similar, (it: MediaItem) => {
+                          PosterCard({
+                            item: it,
+                            cardWidth: 104,
+                            showTitle: true,
+                            onTap: () => {
+                              const params: DetailParams = { id: it.id };
+                              router.pushUrl({ url: 'pages/DetailPage', params: params });
+                            }
+                          })
+                        }, (it: MediaItem) => `sim-${it.id}`)
+                      }
+                    }
+                    .scrollable(ScrollDirection.Horizontal)
+                    .scrollBar(BarState.Off)
+                    .width('100%')
+                    .onTouch((ev: TouchEvent) => {
+                      if (ev.type === TouchType.Down || ev.type === TouchType.Move) {
+                        this.childHScrollAt = Date.now();
+                      }
+                    })
+                  }
+                  .alignItems(HorizontalAlign.Start)
+                  .margin({ top: 16 })
+                }
               }
 
-              // 剧照：两列瀑布流，横竖版各按原比例占位（不再一刀切成 16:9），点开进全屏查看器
-              if (this.allStills().length > 0) {
+              // 分栏 3：剧照瀑布流
+              if (this.detailTab === 'stills' && this.allStills().length > 0) {
                 Column({ space: 10 }) {
                   Row({ space: 8 }) {
                     SectionHead({ title: '剧照', count: `${this.allStills().length}` })
@@ -2788,15 +3281,59 @@ export struct DetailPage {
                   })
                 }
                 .alignItems(HorizontalAlign.Start)
-                .margin({ top: 16 })
+                .margin({ top: 14 })
               }
 
-              // 评价（0 条时也显示标题行：要能从这里写第一条）
-              Column({ space: 8 }) {
+              // 分栏 4：评分、评价、归档/入库与文件管理
+              if (this.detailTab === 'manage') {
+                if (BuildConfig.ENABLE_RATINGS) {
+                  Column({ space: 6 }) {
+                    Row() {
+                      SectionHead({ title: '我的评分' })
+                      Blank()
+                      if (this.myRating > 0) {
+                        Text(`${this.myRating} 星 · ${rateLabel(this.myRating)}`)
+                          .fontSize(11)
+                          .fontColor(rateColor(this.myRating))
+                      } else {
+                        Text(this.rateHint ? '点这里打个分' : '还没打过分')
+                          .fontSize(11)
+                          .fontColor(this.rateHint ? Theme.ACCENT_INK : Theme.TEXT_DIM)
+                      }
+                    }
+                    .width('100%')
+                    RatingStars({
+                      metaId: this.metaId,
+                      score: this.myRating,
+                      showDesc: true,
+                      onRate: (v: number) => {
+                        this.myRating = v;
+                        this.rateHint = false;
+                        this.toast = v > 0 ? `已打分：${rateLabel(v)}` : '已清除评分';
+                        setTimeout(() => {
+                          this.toast = '';
+                        }, 1800);
+                      }
+                    })
+                  }
+                  .width('100%')
+                  .padding({ left: 14, right: 14, top: 12, bottom: 12 })
+                  .backgroundColor(this.rateHint ? '#1FFFC53D' : Theme.CARD)
+                  .borderRadius(14)
+                  .border({
+                    width: this.rateHint ? 1 : 0.75,
+                    color: this.rateHint ? '#66FFC53D' : (this.ambientOn ? Theme.alphaOf(this.palGlowColor(), 0.30) : '#1AFFFFFF')
+                  })
+                  .margin({ top: 14 })
+                }
+
+
+
+                // 评价
+                Column({ space: 8 }) {
                   Row({ space: 6 }) {
                     SectionHead({ title: '评价', count: `${this.detail.comments.length} 条` })
                     Blank()
-                    // 管理入口：所有评价的增删改都在那一页集中做
                     Text('管理')
                       .fontSize(11)
                       .fontColor(Theme.TEXT_DIM)
@@ -2843,7 +3380,6 @@ export struct DetailPage {
                           .fontSize(9)
                           .fontColor(Theme.TEXT_FAINT)
                         Blank()
-                        // 我自己写的这条：就地改 / 删（删除有二次确认）
                         if (c.mine === true) {
                           Text('改')
                             .fontSize(9)
@@ -2862,7 +3398,6 @@ export struct DetailPage {
                               this.askDeleteComment(c.id);
                             })
                         }
-                        // 长评在列表里只留摘要，点开看全文（链接也能点了）
                         Text('查看全文 ›')
                           .fontSize(9)
                           .fontColor(Theme.ACCENT_INK)
@@ -2886,80 +3421,60 @@ export struct DetailPage {
                 }
                 .alignItems(HorizontalAlign.Start)
                 .width('100%')
-                .margin({ top: 16 })
+                .margin({ top: 14 })
 
-              // 文件管理（2.6.1.22 从「简介之前」挪到评价下方）：
-              // 选版本直接播的入口在顶部主按钮和播放键上已经有了，这一段主要是**管理**
-              // （看清有几个版本/分集、右滑删掉失效资源），属于「看完再收拾」的动作，
-              // 放在内容（简介/剧照/评价）之后更顺手，也不会把剧照墙顶到屏幕外。
-              if (this.detail.files.length > 0) {
-                Column({ space: 8 }) {
-                  Row({ space: 8 }) {
-                    SectionHead({ title: this.filesTitle() })
-                    Blank()
-                  }
-                  .width('100%')
-
-                  // 版本：不同画质 / 来源（4K、破解、有码）
-                  ForEach(this.versionFiles(), (file: MediaFile) => {
-                    this.FileEntry(file)
-                  }, (file: MediaFile) => `ver-${file.id}`)
-
-                  // 分集：同一部被切开的 cd1/cd2 —— 单独一段，不再混进「版本」数里
-                  if (this.partFiles().length > 0) {
-                    Row() {
-                      Text(`分集 · ${partsHint(this.partFiles().length)}`)
-                        .fontSize(11)
-                        .fontColor(Theme.TEXT_FAINT)
+                // 文件管理
+                if (this.detail.files.length > 0) {
+                  Column({ space: 8 }) {
+                    Row({ space: 8 }) {
+                      SectionHead({ title: this.filesTitle() })
+                      Blank()
                     }
                     .width('100%')
-                    .padding({ top: 8 })
 
-                    ForEach(this.partFiles(), (file: MediaFile) => {
+                    ForEach(this.versionFiles(), (file: MediaFile) => {
                       this.FileEntry(file)
-                    }, (file: MediaFile) => `part-${file.id}`)
-                  }
-                }
-                .alignItems(HorizontalAlign.Start)
-                .margin({ top: 16 })
-              }
+                    }, (file: MediaFile) => `ver-${file.id}`)
 
-              // 相似影片：同系列 / 同演员 / 共同标签，服务端打分排序（同厂牌只加分不单独入选）
-              if (this.similar.length > 0) {
-                Column({ space: 10 }) {
-                  Row({ space: 8 }) {
-                    SectionHead({ title: '相似影片', count: `${this.similar.length}` })
-                    Blank()
-                    Text('往右滑 ›')
-                      .fontSize(10)
-                      .fontColor(Theme.TEXT_DIM)
-                  }
-                  .width('100%')
+                    if (this.partFiles().length > 0) {
+                      Row() {
+                        Text(`分集 · ${partsHint(this.partFiles().length)}`)
+                          .fontSize(11)
+                          .fontColor(Theme.TEXT_FAINT)
+                      }
+                      .width('100%')
+                      .padding({ top: 8 })
 
-                  Scroll() {
-                    Row({ space: 10 }) {
-                      ForEach(this.similar, (it: MediaItem) => {
-                        PosterCard({
-                          item: it,
-                          cardWidth: 104,
-                          showTitle: true,
-                          onTap: () => {
-                            const params: DetailParams = { id: it.id };
-                            router.pushUrl({ url: 'pages/DetailPage', params: params });
-                          }
-                        })
-                      }, (it: MediaItem) => `sim-${it.id}`)
+                      ForEach(this.partFiles(), (file: MediaFile) => {
+                        this.FileEntry(file)
+                      }, (file: MediaFile) => `part-${file.id}`)
                     }
                   }
-                  .scrollable(ScrollDirection.Horizontal)
-                  .scrollBar(BarState.Off)
-                  .width('100%')
+                  .alignItems(HorizontalAlign.Start)
+                  .margin({ top: 16 })
                 }
-                .alignItems(HorizontalAlign.Start)
-                .margin({ top: 16 })
               }
 
               Blank().height(30)
+              }
+              .width('100%')
+              .alignItems(HorizontalAlign.Start)
+              .constraintSize({ minHeight: 280 })
+              .parallelGesture(
+                SwipeGesture({ direction: SwipeDirection.Horizontal, speed: 90 })
+                  .onAction((event: GestureEvent) => {
+                    if (Date.now() - this.childHScrollAt < 480) {
+                      return;
+                    }
+                    const ang: number = Math.abs(event.angle);
+                    // 左滑（angle ≈ ±180°）切下一页，右滑（angle ≈ 0°）切上一页
+                    if (ang >= 130) {
+                      this.stepDetailTab(1);
+                    } else if (ang <= 50) {
+                      this.stepDetailTab(-1);
+                    }
+                  })
+              )
             }
             .width('100%')
             .padding({ left: Theme.PAGE_PAD, right: Theme.PAGE_PAD })
@@ -2975,6 +3490,13 @@ export struct DetailPage {
         // 一边合成列表一边重绘最费电，停手 420ms 自动恢复。
         .onScroll((x: number, y: number) => {
           markScroll();
+          const off = this.bodyScroller.currentOffset();
+          if (off !== undefined && off !== null) {
+            const f: number = Math.max(0, Math.min(1, 1 - Math.max(0, off.yOffset) / 280));
+            if (Math.abs(f - this.ambientScrollFade) > 0.04) {
+              this.ambientScrollFade = f;
+            }
+          }
         })
   }
 
@@ -2996,7 +3518,12 @@ export struct DetailPage {
         .height('100%')
         .linearGradient({
           angle: 180,
-          colors: [['#47000000', 0], ['#00000000', 0.30], [Theme.alphaOf(this.tintColor(), 0.30), 0.74], ['#B80B0B0F', 1.0]]
+          colors: [
+            ['#42000000', 0.0],
+            ['#00000000', 0.28],
+            [Theme.alphaOf(this.palBgColor(), 0.72), 0.72],
+            ['#FF0B0B0F', 1.0]
+          ]
         })
         .hitTestBehavior(HitTestMode.None)
 
@@ -3080,7 +3607,12 @@ export struct DetailPage {
         .height('100%')
         .linearGradient({
           angle: 180,
-          colors: [['#47000000', 0], ['#00000000', 0.32], ['#990B0B0F', 1.0]]
+          colors: [
+            ['#42000000', 0.0],
+            ['#00000000', 0.30],
+            [Theme.alphaOf(this.palBgColor(), 0.68), 0.74],
+            ['#FF0B0B0F', 1.0]
+          ]
         })
         .hitTestBehavior(HitTestMode.None)
 
@@ -3141,6 +3673,42 @@ export struct DetailPage {
         .width('100%')
         .height('100%')
       } else {
+        // 3.0 动态氛围光背景层：极低不透明度双径向光斑，随滚动 280vp 内淡出，文字区零侵蚀
+        if (this.ambientOn && this.fx >= 1 && this.ambientScrollFade > 0.02) {
+          Stack({ alignContent: Alignment.TopStart }) {
+            Column()
+              .width(340)
+              .height(340)
+              .position({ x: -80, y: 120 })
+              .radialGradient({
+                center: ['50%', '50%'],
+                radius: 170,
+                colors: [
+                  [Theme.alphaOf(this.tintColor(), 0.16), 0.0],
+                  [Theme.alphaOf(this.tintColor(), 0.06), 0.52],
+                  [Theme.alphaOf(this.tintColor(), 0.0), 1.0]
+                ]
+              })
+            Column()
+              .width(300)
+              .height(300)
+              .position({ x: '42%', y: 170 })
+              .radialGradient({
+                center: ['50%', '50%'],
+                radius: 150,
+                colors: [
+                  [Theme.alphaOf(this.palSecColor(), 0.10), 0.0],
+                  [Theme.alphaOf(this.palSecColor(), 0.04), 0.55],
+                  [Theme.alphaOf(this.palSecColor(), 0.0), 1.0]
+                ]
+              })
+          }
+          .width('100%')
+          .height('100%')
+          .opacity(this.ambientScrollFade)
+          .hitTestBehavior(HitTestMode.None)
+        }
+
         // 私有扩展「右滑删除」现在挂在每个文件行上（见 FileRow），页面本身不再包一层
         Column() {
           this.Body()

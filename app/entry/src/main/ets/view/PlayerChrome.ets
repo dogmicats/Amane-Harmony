@@ -1,5 +1,6 @@
 import { Theme } from '../common/Theme';
 import { clock } from '../common/Util';
+import { MediaChapter } from '../common/ChaptersApi';
 
 interface AspectOpt {
   k: string;
@@ -49,6 +50,10 @@ export struct PlayerChrome {
   @Param locked: boolean = false;
   /** 当前画面比例：'fit' | 'fill' | '16:9'。 */
   @Param aspectMode: string = 'fit';
+  /** Phase 2b：章节列表、只看剧情开关、影片动态主色。 */
+  @Param chapters: MediaChapter[] = [];
+  @Param plotOnly: boolean = false;
+  @Param accentColor: string = Theme.ACCENT;
 
   @Event onBack: () => void = () => {};
   @Event onPlayPause: () => void = () => {};
@@ -68,6 +73,7 @@ export struct PlayerChrome {
   @Event onSeekEnd: (seconds: number) => void = (seconds: number) => {};
   @Event onSubs: () => void = () => {};
   @Event onAudio: () => void = () => {};
+  @Event onChapters: () => void = () => {};
   @Event onMute: () => void = () => {};
 
   @Local speedOpen: boolean = false;
@@ -423,6 +429,22 @@ export struct PlayerChrome {
       this.ToolIcon($r('app.media.ic_subtitle'), 18, 34, () => {
         this.onSubs();
       })
+      if (this.chapters.length > 0) {
+        Stack({ alignContent: Alignment.Center }) {
+          SymbolGlyph($r('sys.symbol.list_bullet'))
+            .fontSize(16)
+            .fontColor([this.plotOnly ? this.accentColor : '#FFFFFF'])
+        }
+        .width(34)
+        .height(34)
+        .borderRadius(17)
+        .backgroundColor(this.plotOnly ? Theme.alphaOf(this.accentColor, 0.24) : '#7A100D11')
+        .backdropBlur(18)
+        .border({ width: 0.75, color: this.plotOnly ? Theme.alphaOf(this.accentColor, 0.55) : '#38FFFFFF' })
+        .onClick(() => {
+          this.onChapters();
+        })
+      }
       this.ToolIcon($r('app.media.ic_snap'), 18, 34, () => {
         this.onSnap();
       })
@@ -496,25 +518,46 @@ export struct PlayerChrome {
         .maxLines(1)
         .width(compact ? 42 : 50)
 
-      Slider({
-        value: this.shownPos(),
-        min: 0,
-        max: this.duration > 0 ? this.duration : 1,
-        step: 1
-      })
-        .layoutWeight(1)
-        .selectedColor(Theme.ACCENT)
-        .trackColor('#3DFFFFFF')
-        .trackThickness(compact ? 2.5 : 3.5)
-        .blockColor('#FFFFFF')
-        .blockSize({ width: compact ? 9 : 12, height: compact ? 9 : 12 })
-        .onChange((value: number, mode: SliderChangeMode) => {
-          if (mode === SliderChangeMode.Begin || mode === SliderChangeMode.Moving) {
-            this.onSeekMoving(value);
-          } else if (mode === SliderChangeMode.End) {
-            this.onSeekEnd(value);
+      Stack({ alignContent: Alignment.Center }) {
+        // Phase 2b 两态电影章节进度条底轨：暗底 + 亮色 plot 段 + 1.5vp 章节切缝
+        if (this.chapters.length > 0 && this.duration > 0) {
+          Row({ space: 1.5 }) {
+            ForEach(this.chapters, (ch: MediaChapter) => {
+              Column()
+                .layoutWeight(Math.max(1, Math.round((ch.end_ms - ch.start_ms) / 5000)))
+                .height(compact ? 3 : 4)
+                .borderRadius(2)
+                .backgroundColor(ch.kind === 'plot'
+                  ? '#75FFFFFF'
+                  : (this.plotOnly ? '#14FFFFFF' : '#2EFFFFFF'))
+            }, (ch: MediaChapter) => `pbar-${ch.idx}-${this.plotOnly ? 1 : 0}`)
           }
+          .width('100%')
+          .padding({ left: 8, right: 8 })
+          .hitTestBehavior(HitTestMode.None)
+        }
+
+        Slider({
+          value: this.shownPos(),
+          min: 0,
+          max: this.duration > 0 ? this.duration : 1,
+          step: 1
         })
+          .width('100%')
+          .selectedColor(this.accentColor)
+          .trackColor(this.chapters.length > 0 ? '#18FFFFFF' : '#3DFFFFFF')
+          .trackThickness(compact ? 2.5 : 3.5)
+          .blockColor('#FFFFFF')
+          .blockSize({ width: compact ? 9 : 12, height: compact ? 9 : 12 })
+          .onChange((value: number, mode: SliderChangeMode) => {
+            if (mode === SliderChangeMode.Begin || mode === SliderChangeMode.Moving) {
+              this.onSeekMoving(value);
+            } else if (mode === SliderChangeMode.End) {
+              this.onSeekEnd(value);
+            }
+          })
+      }
+      .layoutWeight(1)
 
       Text(clock(this.duration))
         .fontSize(compact ? 9 : 10)
@@ -560,6 +603,20 @@ export struct PlayerChrome {
         this.IcTool($r('app.media.ic_audio'), () => {
           this.onAudio();
         })
+        if (this.chapters.length > 0) {
+          Stack({ alignContent: Alignment.Center }) {
+            SymbolGlyph($r('sys.symbol.list_bullet'))
+              .fontSize(15)
+              .fontColor([this.plotOnly ? this.accentColor : '#FFFFFF'])
+          }
+          .width(30)
+          .height(30)
+          .borderRadius(15)
+          .backgroundColor(this.plotOnly ? Theme.alphaOf(this.accentColor, 0.28) : '#33FFFFFF')
+          .onClick(() => {
+            this.onChapters();
+          })
+        }
         this.VolumeTool()
       } else {
         this.IcTool($r('app.media.ic_episodes'), () => {

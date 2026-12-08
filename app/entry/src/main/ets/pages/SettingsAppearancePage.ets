@@ -357,6 +357,7 @@ struct SettingsAppearancePage {
   @StorageProp('amaneCols') posterCols: number = 3;
   @StorageProp('amaneStillCols') stillCols: number = 2;
   @StorageProp('amaneFx') fx: number = 2;
+  @StorageProp('amaneAmbientGlass') ambientGlass: boolean = true;
   @StorageProp('amaneHaptic') haptic: number = 1;
   @StorageProp('amaneTopInset') topInset: number = 30;
   @State glassMode: string = ImmersiveGlass.mode();
@@ -689,6 +690,38 @@ struct SettingsAppearancePage {
               .border({ width: 0.75, color: Theme.STROKE })
             }
             .width('100%')
+
+            // 一片一色动态氛围光（3.0 Dynamic Ambient Glass）
+            Row({ space: 12 }) {
+              SettingsIconTile({
+                icon: $r('sys.symbol.wand_and_stars'),
+                tileSize: 36,
+                iconSize: 17,
+                accent: this.pal.accent,
+                ink: this.pal.ink
+              })
+              Column({ space: 2 }) {
+                Text('一片一色动态氛围光')
+                  .fontSize(14.5)
+                  .fontWeight(FontWeight.Medium)
+                  .fontColor(Theme.TEXT)
+                Text('按影片电影色卡驱动详情背景光晕、按钮与播放条')
+                  .fontSize(11)
+                  .fontColor(Theme.TEXT_FAINT)
+              }
+              .alignItems(HorizontalAlign.Start)
+              .layoutWeight(1)
+              Toggle({ type: ToggleType.Switch, isOn: this.ambientGlass })
+                .selectedColor(this.pal.accent)
+                .onChange((on: boolean) => {
+                  Personalize.setAmbientGlass(on);
+                })
+            }
+            .width('100%')
+            .padding({ left: 14, right: 14, top: 13, bottom: 13 })
+            .backgroundColor(this.pal.card)
+            .borderRadius(18)
+            .border({ width: 0.75, color: Theme.STROKE })
 
             // 触感反馈
             Row({ space: 12 }) {

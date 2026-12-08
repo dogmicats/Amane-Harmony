@@ -2,20 +2,20 @@
 
 > 面向本仓库所有会话与贡献者。**改 README、换截图、做配图之前先读本文件。**
 > 目标：README 是产品主页，首屏讲清「这是什么 + 怎么装」，亮点交给统一卡片，细节交给文档与 Wiki。
-> 2.9.0 修订：升级为「蔷薇暗夜丝绒 × 鸿蒙液态玻璃」主视觉（底色 `#0B0B0F`、主强调蔷薇 `#D95382 → #F28CB0`）与全新 3D 液态玻璃丝带 `A` 图标；功能卡扩为 16 张统一 720×440（8 行两列），优先突出字幕自动化、我的口味与新视觉，同时保留全部长期核心能力。
+> 3.0.0 修订：延续「蔷薇暗夜丝绒 × 鸿蒙液态玻璃」主视觉（底色 `#0B0B0F`、主强调蔷薇 `#D95382 → #F28CB0`），融入 3.0「一片一色」暖琥珀与深海紫微光折射；功能卡扩为 **18 张统一 720×440（9 行两列）**，前排突出大白话搜片、剧情章节、6 种文风视觉小说、发现舱与一片一色、SigLIP 2 画廊、演员光影反差墙与发售雷达，同时完整保留自动补字幕、我的口味、甄选、抽卡、演员墙、分类、统计座次、亮点与备份等全部长期核心能力。
 
 ## 1. 风格
 
 - GitHub 原生主题：正文颜色交给 GitHub，Light / Dark 都成立，不用内联 CSS 改页面底色。
-- 强调色只出现在图片里：背景 `#0B0B0F`（深曜黑），主强调蔷薇 `#D95382 → #F28CB0`、柔光粉字 `#FF9EBF`，辅以蓝紫 `#536DFE` / `#8B5CF6` 区分模块。
+- 强调色只出现在图片里：背景 `#0B0B0F`（深曜黑），主强调蔷薇 `#D95382 → #F28CB0`、柔光粉字 `#FF9EBF`，辅以暖琥珀 `#E09852` 与蓝紫 `#536DFE` / `#8B5CF6` 呼应一片一色氛围光。
 - 字体、字号、行距不手写：用 Markdown 语义层级，`**粗体**` 做卡片标题。
 - 不用「唯一」「最强」「首创」这类自我评价；标题用「有趣的功能」这类中性说法。
 
 ## 2. 页面结构（顺序固定）
 
-1. **Hero**：`assets/hero-banner.png`（原图无损 PNG，3:1 超宽，2.9.0 为 2172×724；同步保留同分辨率高质量 `assets/hero-banner.jpg` 兼容外部链接）。左侧品牌与一句话价值，右侧真实界面拼贴与四个环节（发现好片 → 沉浸观看 → 记录精彩 → 轻松重逢）。新版本成图由绘图流程交付，README 只替换文件，不改布局。
+1. **Hero**：`assets/hero-banner.png`（原图无损 PNG，3:1 超宽，2172×724；同步保留同分辨率高质量 `assets/hero-banner.jpg` 兼容外部链接）。左侧品牌与一句话价值，右侧 6 台真实 3.0 界面矩阵与底部四个环节（发现好片 → 沉浸观看 → 记录精彩 → 轻松重逢）。
 2. **Badges**：Releases / HarmonyOS / ArkTS / mpv / Python / License，六个以内。
-3. **一句话定位**：产品主标题、副标题、产品标签、本版短条、截图声明。版本短条只写用户可感知的变化，不写内部修复细节。
+3. **一句话定位**：产品主标题、副标题、产品标签、本版短条、升级提示、截图声明。版本短条只写用户可感知的变化，不写内部修复细节。
 4. **快速开始**（2.8.0 起提前）：三步编号段落 + 「以后怎么更新」。用户不用滚过功能展示才找到安装入口。
 5. **有趣的功能**：标题下直接进 ①，不铺垫。**一条能力一块，图在上、标题与一句说明紧跟在下**。
    - 编号按当前展示顺序连续排；版本更新时新点可以往前排、旧点可以并成短句，但编号不能跳。
@@ -25,7 +25,7 @@
    - 一张图只配一条说明；同一能力需要第二张图时另起一块。
 6. **完善的基础功能**：两行各四张小卡，统一 **360×240**、`width="100%"`；每张只给一个短语（≤ 10 字）。不便配图的能力在卡片下面补一行纯词列表。
 7. **播放链路**：`assets/architecture.png` + 4–6 条短句收进 GitHub 原生 `<details>`；外挂字幕留在折叠外。
-8. **文档**：Wiki 在前；仓库内文档按「第一次装 / 已有旧版 / 使用与排错 / 维护与贡献」分行。
+8. **文档**：Wiki 在前；仓库内文档按「第一次装 / 3.0 新能力与升级 / 使用与排错 / 维护与贡献」分行。
 9. **交流**：讨论群、更新频道。
 10. **许可**：MIT + 非官方声明。
 
@@ -36,62 +36,58 @@
 | 画面内容 | 处理方式 |
 |---|---|
 | 演员列表、演员详情、头像、演员名与资料 | **真实截图**，不打码 |
-| 封面 / 海报、横幅、剧照、系列与分类缩略图 | **真实截图 + 打码**（像素化马赛克，长边约 26 格） |
-| 数字、番号、标记、标题、标签等 UI 文字 | 保留真实值 |
+| 封面 / 海报、横幅、剧照、章节分镜、分类缩略图 | **真实截图 + 打码**（像素化马赛克，长边约 24–26 格） |
+| 数字、番号、标记、标题、标签、脱敏掩码 Key 等 UI 文字 | 保留真实值 |
 
-做法：客户端连真实媒体库，所有图片请求走本地像素化代理（除演员头像外统一缩到极小再放大回去），截图后不逐张手画遮挡。
+做法：客户端连真实媒体库，所有图片请求走本地像素化代理（除演员头像外统一缩到极小再放大回去）；外部直连封面（如发售雷达）核查后补做同规格网格像素化并保留 UI 徽标文字清晰。
 
 生成 Hero 与拼贴图时，只允许拼接真实截图 + 真实 App 图标；README 功能卡可以从真实截图裁切、等比缩放、补深色边，**不能改造截图里的 UI**。
 
-2.9.0 取图规则：字幕管理工作台与任务结果、我的口味、六 Tab 新视觉（首页 / 媒体库 / 收藏 / 演员 / 标签）、详情页用 `v290-*.png`（排除含内网地址的 `v290-mine.png`）；甄选与抽卡沿用 `v280-*`；亮点、出演年龄、番号前缀、统计、座次、俗称搜索、刷一刷、首页范围、备份仍用各能力最清楚的历史截图。统一卡片由 `_publish/.local/prepare_290_readme_images.py` 生成，脚本只做裁切与缩放。
+3.0.0 取图规则：智能搜片、一片一色详情与剧情章节、6 种文风视觉小说、首页发现舱、视觉画廊与以图找相似、演员表·写真/里·剧照反差墙与人设衣橱、发售雷达、剧情桥段海报墙、独立 AI 接口配置与双块空间管理全部使用 `v300-*.png`；字幕管理、我的口味、演员墙、分类、媒体库沿用 2.9 蔷薇实机图 `v290-*.png`；甄选、抽卡、刷一刷、统计座次、亮点、首页范围、备份沿用各能力最清晰的历史真机图。统一卡片由 `_publish/.local/prepare_300_readme_images.py` 生成，脚本只做裁切与缩放。
 
 ## 4. 截图清单
 
-### 2.9.0 新界面原图（`docs/screenshots/v290-*.png`）
+### 3.0.0 新界面原图（`docs/screenshots/v300-*.png`，共 22 张）
 
 | 文件 | 用途 |
 |---|---|
-| `v290-subtitle-workbench.png` | 字幕管理：三段工作台（选片补字幕 / 任务与结果 / 下载记录）与全库体检统计 |
-| `v290-subtitle-results.png` | 字幕任务与结果：按片合并结果、候选打分明细、未落库原因入口 |
-| `v290-subtitle-downloads.png` | 字幕下载记录：按片归组与历史明细 |
-| `v290-taste.png` | 我的口味：推荐取向三档、随机探索滑杆、最偏爱演员与高频标签 |
-| `v290-home.png` | 首页（蔷薇主题）：翻牌子、甄选卡、继续观看、新下移玻璃底栏 |
-| `v290-library.png` | 媒体库：玻璃顶栏、海报铺边、新悬浮底栏 |
-| `v290-favorites.png` | 收藏页：两行玻璃顶栏、蔷薇选中态 |
-| `v290-actors.png` | 演员墙：头像清晰、底部无缝预渲染 |
-| `v290-facets.png` | 标签分类：五类入口 + 蔷薇主题高亮 |
-| `v290-detail.png` | 详情页重排：全屏海报、蔷薇渐变主播放条、字母/字幕快捷入口 |
+| `v300-search.png` | 全能智能搜片：大白话查询、白盒可删理解胶囊、`影片 / 剧照 / 桥段` 三 Tab、带时间戳结果卡 |
+| `v300-detail-chapters.png` / `v300-detail-chapters-scroll.png` | 一片一色电影氛围光详情页 + 4 页签横滑 + 剧情章节缩略图 + `# 桥段` 胶囊 |
+| `v300-story.png` / `v300-story-frames.png` | 视觉小说（默认「完整小说」连载插画阅读器、扉页目录、带时间戳电影分镜与正文） |
+| `v300-home-deck.png` / `v300-home-deck-gallery.png` / `v300-home-deck-plot.png` | 首页方案 A 发现舱（每日推荐 / 画廊 / 剧情桥段三段切换与顶栏玻璃高级筛选） |
+| `v300-gallery.png` / `v300-gallery-manage.png` / `v300-gallery-stills.png` / `v300-similar.png` | 剧照画廊（12 内置 + 14 有机主题管理）与长按「找类似画面」跨片检索 |
+| `v300-actor-contrast-front.png` / `v300-actor-contrast-back.png` | 演员详情（官方 SNS 入口 + 人设衣橱 + `表·写真 / 里·剧照` 3D 反差翻转对比） |
+| `v300-radar.png` | 零配置演员发售雷达（追更进度、97 缺片分桶与即将发售/新作画报） |
+| `v300-plot-tags.png` / `v300-plot-tag-detail.png` | 受控剧情桥段海报墙（120 桥段）与桥段片段/关联影片双视图 |
+| `v300-ai-config.png` / `v300-ai-settings.png` / `v300-ai-vision.png` | 独立 AI 接口配置（掩码 Key）、预算护栏与急停账本、内置 SigLIP 2 引擎状态 |
+| `v300-cache-vision.png` / `v300-cache-vision-2.png` | 双块空间管理（四段堆积条、语义视觉模型与语义引擎产出独立清理） |
 
-### README 功能卡（`docs/screenshots/cards/`，720×440 共 16 张）
+### README 功能卡（`docs/screenshots/cards/`，720×440 共 18 张）
 
 | 文件 | 对应能力 | 来源 |
 |---|---|---|
-| `01-subtitles.png` | ① 字幕自己找，自己挑 | `v290-subtitle-workbench.png` + `v290-subtitle-results.png` 左右双拼 |
-| `02-taste.png` | ② 我的口味与推荐 | `v290-taste.png` 上下两段并排 |
-| `03-ui.png` | ③ 新图标，蔷薇液态玻璃 | `v290-home.png` + 新 3D 图标/`v290-detail.png` + `v290-library.png` 三列拼贴 |
-| `04-selection.png` | ④ 甄选先圈范围 | `v280-cast-drawer.png` 的 02 段 |
-| `05-gacha.png` | ⑤ 抽卡跟着筛选走 | `v280-gacha.png` |
-| `06-actors.png` | ⑥ 演员墙 | `v290-actors.png` |
-| `07-facets.png` | ⑦ 分类体系 | `v290-facets.png` |
-| `08-highlights.png` | ⑧ 亮点 | `highlights-crop.png` |
-| `09-age.png` | ⑨ 出演年龄 | `detail-age-crop.png` |
-| `10-meta.png` | ⑩ 元数据 | `prefix.png` |
-| `11-stats.png` | ⑪ 观看统计 | `stats-crop.png` |
-| `12-tier.png` | ⑫ 从夯到拉 | `tier-board.png` |
-| `13-search.png` | ⑬ 搜索认俗称 | `search-alias-crop.png` |
-| `14-shorts.png` | ⑭ 刷一刷 | `shorts-main.png` |
-| `15-home-scope.png` | ⑮ 首页自己挑 | `home-scope.png` |
-| `16-backup.png` | ⑯ 备份与恢复 | `backup.png` |
+| `01-smart-search.png` | ① 大白话搜全库 | `v300-search.png` 上下双屏并排 |
+| `02-chapters-player.png` | ② 剧情章节与只看剧情 | `v300-detail-chapters.png` + `v300-detail-chapters-scroll.png` 左右双拼 |
+| `03-story-mode.png` | ③ 把片子读成视觉小说 | `v300-story-frames.png` + `v300-story.png` 左右双拼 |
+| `04-home-deck.png` | ④ 发现舱与一片一色 | `v300-home-deck-gallery.png` + `v300-detail-chapters.png` 左右双拼 |
+| `05-gallery-similar.png` | ⑤ 剧照画廊与以图找画风 | `v300-gallery.png` + `v300-similar.png` 左右双拼 |
+| `06-actor-contrast.png` | ⑥ 表·写真 / 里·剧照反差墙 | `v300-actor-contrast-front.png` + `v300-actor-contrast-back.png` 左右双拼 |
+| `07-radar.png` | ⑦ 零配置演员发售雷达 | `v300-radar.png` 上下双屏并排 |
+| `08-shorts-v3.png` | ⑧ 刷一刷热浪节奏 | `shorts-main.png` |
+| `09-subtitles.png` | ⑨ 字幕自己找，外语还能译 | `v290-subtitle-workbench.png` + `v290-subtitle-results.png` 左右双拼 |
+| `10-ai-control.png` | ⑩ AI 接口独立管，费用稳稳兜底 | `v300-ai-config.png` + `v300-cache-vision.png` 左右双拼 |
+| `11-taste.png` | ⑪ 我的口味与滑卡快选 | `v290-taste.png` 上下双屏并排 |
+| `12-selection.png` | ⑫ 甄选先圈范围 | `v280-cast-drawer.png` 的 02 段 |
+| `13-gacha.png` | ⑬ 抽卡跟着筛选走 | `v280-gacha.png` |
+| `14-actors.png` | ⑭ 演员墙与出演年龄 | `v290-actors.png` |
+| `15-facets.png` | ⑮ 分类体系与剧情桥段 | `v290-facets.png` + `v300-plot-tags.png` 左右双拼 |
+| `16-stats.png` | ⑯ 观看统计与从夯到拉 | `stats-overview.png` + `tier-board.png` 左右双拼 |
+| `17-highlights.png` | ⑰ 时间点亮点与截帧 | `highlights-crop.png` |
+| `18-backup.png` | ⑱ 首页自选与备份恢复 | `home-scope.png` + `backup.png` 左右双拼 |
 
-### 基础功能小卡
+### 基础功能小卡（360×240 共 8 张）
 
-`t01-home.png` / `t02-library.png` / `t03-actors.png` / `t04-detail.png` 取 2.9.0 新图；`t05-stills.png` / `t06-filter.png` / `t07-search.png` / `t08-player.png` 取旧图里最能说明该入口的一段。
-
-### 历史 / 辅助素材
-
-`cast-sheet.png`、`backup-preview.png`、`settings-home.png`、`cache.png`、`cast-age-wide.png`、`cast-age-badge.png`、`frame-picks.png`、`my-danmu.png`、`highlights.png`、`blindbox.png`、`library.png`、`favorites.png`、`actor-detail.png` 等保留作 Wiki 或历史存档，README 不直接引用。`my-danmu.png` 因测试文案停用，等真实弹幕积累后重拍。
-
-规格：整屏截图 720 宽；功能特写允许宽幅但只保留能说明功能的那一段。重拍前先确认客户端连的是扩展完整、已有真实数据的那套服务；连到能力较旧的一套会拍出「还没有…」的空态。
+`t01-home.png`（`v300-home-deck-gallery`）、`t02-library.png`（`v290-library`）、`t03-actors.png`（`v290-actors`）、`t04-detail.png`（`v300-detail-chapters`）、`t05-stills.png`（`v300-gallery`）、`t06-filter.png`（`filter-sheet`）、`t07-search.png`（`v300-search`）、`t08-player.png`（`player-settings`）。
 
 ## 5. 文案约束
 
@@ -99,13 +95,10 @@
 
 - 钩子可以是痛点或问句；收尾给收益，允许「再也不用…」这种口气。
 - 具体到这个库里的动作：说「点哪张从哪秒开始播」，不说「支持按时间点定位播放」。
-- 三段式：痛点 → 一句关键动作 → 优化词并列（`离散人数多选 · 导演可包含可排除`）。优化词不逐条解释。
+- 三段式：痛点 → 一句关键动作 → 优化词并列。优化词不逐条解释。
 - 直接描述 UI 长什么样是废话；功能覆盖范围写成气势，不写成清单。
-- 允许的对照：只描述可核实的观感差异，不编造对方没有的能力。
 
 禁止：AI 腔（「不是……而是……」「本质上」「值得一提的是」「这就意味着」）、解释功能之间的等价关系、散点罗列、「仅支持」「暂时没有」「唯一」「最强」、每条都同一句式开头。
-
-> 准确但没人想读不是合格文案。用户要的是带情绪的表达，不是压缩过的规格表。
 
 ## 6. 实现约束
 
@@ -117,8 +110,8 @@
 
 ## 7. 验收
 
-- 首屏不滚动就能看懂：这是 HarmonyOS 原生 Amane 客户端，以及两三项最核心的价值；安装入口在功能展示之前。
+- 首屏不滚动就能看懂：这是 HarmonyOS 原生 Amane 客户端，以及最核心的 3.0 价值；安装入口在功能展示之前。
 - 每张截图都紧接对应说明；没有「图里有、文中无」的功能暗示，也没有说明离图太远。
 - 功能区两张一行、基础区四张一行，卡片等高；没有 `align="center"`。
-- 封面全部已打码，演员头像清晰；没有真实地址、token 或凭据入镜。
+- 封面全部已打码，演员头像清晰；没有真实地址、token 或明文凭据入镜。
 - GitHub Light / Dark、桌面 / 手机宽度下均无溢出。

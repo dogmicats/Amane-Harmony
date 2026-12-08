@@ -15,6 +15,7 @@ import { ImmersiveGlass } from '../../common/ImmersiveGlass';
 import {
   FacetItem, FacetList, FacetParams, FacetPick, facetLabel, pickOf, safeFacetList
 } from './FacetTypes';
+import { PlotTagItem, PlotTagPageParams, fetchPlotTags } from '../../common/ChaptersApi';
 
 const PAGE_SIZE: number = 40;
 
@@ -97,6 +98,7 @@ export struct FacetsTab {
   private tipTimer: number = -1;
   private kinds: ChipOption[] = [
     { key: 'tag', label: '标签' },
+    { key: 'plot', label: '剧情' },
     { key: 'series', label: '系列' },
     { key: 'director', label: '导演' },
     { key: 'studio', label: '制片商' },
@@ -248,6 +250,40 @@ export struct FacetsTab {
   }
 
   private async load(offset: number, append: boolean): Promise<void> {
+    if (this.kind === 'plot') {
+      try {
+        const list: PlotTagItem[] = await fetchPlotTags(false, 120, this.keyword);
+        const mapped: FacetItem[] = [];
+        for (let i = 0; i < list.length; i++) {
+          const p = list[i];
+          const f: FacetItem = {
+            id: p.id,
+            name: p.name,
+            count: p.count === undefined ? 0 : p.count,
+            posters: p.cover !== undefined && p.cover.length > 0 ? [p.cover] : [],
+            posterItems: [],
+            topTags: [],
+            isFavorite: false,
+            logo: '',
+            lastRelease: '',
+            lastAdded: '',
+            isHidden: false,
+            prefixes: [],
+            cover: ''
+          };
+          mapped.push(f);
+        }
+        this.items = mapped;
+        this.total = mapped.length;
+        FAC_CACHE.set(this.kind, this.items);
+        FAC_TOTAL.set(this.kind, this.total);
+      } catch (e) {
+        this.error = '剧情桥段加载失败';
+      }
+      this.loading = false;
+      this.loadingMore = false;
+      return;
+    }
     try {
       const text: string = await httpGet(this.buildUrl(offset), Store.I.token);
       const data: FacetList = safeFacetList(JSON.parse(text) as FacetList);
@@ -393,6 +429,11 @@ export struct FacetsTab {
   }
 
   private open(f: FacetItem): void {
+    if (this.kind === 'plot') {
+      const pp: PlotTagPageParams = { tagId: f.id, tagName: f.name };
+      router.pushUrl({ url: 'pages/PlotTagPage', params: pp });
+      return;
+    }
     // 自建分类（覆盖层里新起的系列 / 标签）在库里没有 id：仍进分类影片墙，
     // 由服务端按**名字**把库里 + 覆盖层里属于它的片一起取出来（2.5.5.4）。
     const params: FacetParams = { kind: this.kind, id: f.virtual === true ? 0 : f.id, name: f.name };

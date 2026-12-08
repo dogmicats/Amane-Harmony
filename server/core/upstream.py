@@ -41,3 +41,13 @@ def amane_post(path: str, payload: dict | None = None, timeout: int = 12) -> dic
     with _opener.open(req, timeout=timeout) as resp:
         raw = resp.read().decode("utf-8")
     return json.loads(raw) if raw.strip() else {}
+
+
+def amane_delete(path: str, timeout: int = 12) -> dict:
+    """带 Bearer 向上游发送 DELETE；空响应体返回 {}。"""
+    req = Request(AMANE_BASE + path, method="DELETE", headers={
+        "Authorization": f"Bearer {AMANE_TOKEN}",
+    })
+    with _opener.open(req, timeout=timeout) as resp:
+        raw = resp.read().decode("utf-8")
+    return json.loads(raw) if raw.strip() else {}

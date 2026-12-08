@@ -1,6 +1,6 @@
 import {
   CommentItem, HistoryItem, HomeData, HomeRow, ItemDetail, LibraryInfo, LibraryStats,
-  MediaFile, MediaItem, StatKV,
+  MediaFile, MediaItem, MediaPalette, StatKV,
   PosterRef, StreamItem, StreamList, SuggestItem, SuggestResult, SuggestTotals, emptySuggestTotals,
   SearchHistoryItem, SearchHistoryList
 } from './Types';
@@ -195,7 +195,6 @@ export function safeDetail(raw: ItemDetail): ItemDetail {
   d.still_likes = strList(raw.still_likes === undefined ? [] : raw.still_likes);
   // 公开扩展 watch_later：稍后再看状态（没装扩展时恒为 false）
   d.watch_later = raw.watch_later === true;
-  // 「归档」必须在这里接住，否则详情页永远拿不到（marks 就踩过一次）
   // 扩展下发的字段走重建式白名单：不在这里显式接住，详情页会静默丢掉
   d.my_rating = Math.trunc(num(raw.my_rating === undefined ? 0 : raw.my_rating));
   const cids: number[] = [];
@@ -227,6 +226,18 @@ export function safeDetail(raw: ItemDetail): ItemDetail {
   // 覆盖层标记：老服务端没有这两个字段，一律按「没改过」处理
   d.poster_is_custom = raw.poster_is_custom === true;
   d.overridden = raw.overridden === true;
+  d.has_chapters = raw.has_chapters === true;
+  // 3.0 动态氛围色盘
+  const rawPal: MediaPalette | undefined = raw.palette;
+  if (rawPal !== undefined && rawPal !== null && typeof rawPal.dominant === 'string' && rawPal.dominant.length === 7) {
+    d.palette = {
+      dominant: str(rawPal.dominant),
+      secondary: str(rawPal.secondary),
+      muted_bg: str(rawPal.muted_bg),
+      glow: str(rawPal.glow),
+      on_dominant: rawPal.on_dominant !== undefined && rawPal.on_dominant !== null ? str(rawPal.on_dominant) : '#0B0B0F'
+    };
+  }
   return d;
 }
 

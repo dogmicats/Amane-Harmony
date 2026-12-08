@@ -64,6 +64,27 @@
       "scope": "public",
       "entry": "ext/watch_later/server_ext.py",
       "enabled": true
+    },
+    {
+      "id": "plot_chapters",
+      "title": "字幕剧情拆解、故事模式与受控桥段词库",
+      "scope": "public",
+      "entry": "ext/plot_chapters/server_ext.py",
+      "enabled": true
+    },
+    {
+      "id": "radar",
+      "title": "零配置多源演员发售雷达",
+      "scope": "public",
+      "entry": "ext/radar/server_ext.py",
+      "enabled": true
+    },
+    {
+      "id": "vision",
+      "title": "单容器剧照视觉理解、人设衣橱与三维搜片",
+      "scope": "public",
+      "entry": "ext/vision/server_ext.py",
+      "enabled": true
     }
   ]
 }

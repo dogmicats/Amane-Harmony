@@ -1,0 +1,22 @@
+{
+  "version": 2,
+  "avbase_base": "https://www.avbase.net",
+  "javdb_mirrors": [
+    "https://javdb.com",
+    "https://javdb523.com"
+  ],
+  "javbus_mirrors": [
+    "https://www.javbus.com"
+  ],
+  "r18dev_base": "https://r18.dev",
+  "noise_prefixes": [
+    "OFJE", "MIZD", "IDBD", "PBD", "ATFB", "JUSD", "BBTU", "CADV", "ONED",
+    "VRTM", "SAVR", "DSVR", "KBVR", "WAVR", "SIVR", "CBIKMV", "KAVR",
+    "REBD", "BEST", "BBI", "XVSR-9", "MDYD-9", "MIAD-9", "WANZ-9"
+  ],
+  "noise_tags": [
+    "ベスト・総集編", "4時間以上作品", "オムニバス", "VR専用",
+    "ハイクオリティVR", "8KVR", "総集編", "ベスト", "合集", "精选"
+  ],
+  "noise_title_regex": "(BEST|総集編|ベスト|4時間|8時間|12時間|COMPLETE|BOX|全\\d+タイトル|オムニバス|\\bVR\\b|【VR】)"
+}

@@ -1,0 +1,21 @@
+{
+  "_readme": "公开扩展 highlights 的运行配置。scope=public：随公版导出，没有 ffmpeg 时接口回 ok:false、客户端整块隐藏。改完 restart 容器生效（server_ext.py 每次请求读）。",
+  "enabled": true,
+  "_count_note": "一条亮点放几张。网盘库（CD2 挂载）每抽一帧都要先读一段远端数据，实测单帧约 8s、并行也压不下来（带宽/分块瓶颈），6 张是「一排够看」和「首次打开别等太久」的折中；命中缓存后 0 成本。",
+  "count": 6,
+  "_range_note": "抽帧点落在片长的这一区间内（比例）：掐掉片头 logo 与片尾字幕。",
+  "from_ratio": 0.05,
+  "to_ratio": 0.93,
+  "_width_note": "缩略图宽度（像素），高度按原比例。320 对 132×74 的卡片够 2x。",
+  "width": 320,
+  "_budget_note": "单次请求最多等几秒，且**只在第一张都还没出来时**等。已经有图立刻返回：客户端是轮询式的，每轮都卡这么久体验会很糟。",
+  "budget": 3.0,
+  "frame_timeout": 25.0,
+  "probe_timeout": 8.0,
+  "workers": 6,
+  "_cache_note": "空 = <DATA_DIR>/frames。key 是 (文件id, 毫秒)，换清晰度也不会互相串。",
+  "cache_dir": "",
+  "cache_cap": 240,
+  "_ffmpeg_note": "空 = 自动探测：PATH → /data/bin/ffmpeg → /app/ext/highlights/bin/ffmpeg。容器是 python:3.12-slim，默认没有 ffmpeg，需要把静态构建放进 data/bin（见 README）。",
+  "ffmpeg": ""
+}

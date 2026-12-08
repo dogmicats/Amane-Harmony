@@ -1333,16 +1333,32 @@ def shorts(handler, query, *_):
 
     limit = _int(_one(query, "limit", ""), 20, 1, 60)
     dur_ms = _int(_one(query, "dur", ""), SHORT_DUR_MS, 3000, 30000)
+    pace = (_one(query, "pace", "auto") or "auto").strip().lower()
+    if pace not in ("auto", "plot", "heat"):
+        pace = "auto"
+    plot_tag_id = _int(_one(query, "plot_tag_id", "0"), 0, 0, 10000000)
+    boost_heat = _int(_one(query, "boost_heat", "0"), 0, 0, 1)
     # 候选范围（2026-11-14）：与首页大图同一套条件；空串 = 全库，行为与旧版一致
     where, wparams = _pool_filter(query)
 
     # 命中 3 分钟缓存直接回（2.6.1.81）：进负一屏不该每次都重扫候选。
-    # key 里带范围签名，否则改了范围会拿到旧范围的结果。
-    cached = _shorts_cached(limit, dur_ms, (where, wparams))
+    # key 里带范围签名 + 节奏/桥段参数，否则改条件会拿到旧结果。
+    sig = (where, wparams, pace, plot_tag_id, boost_heat)
+    cached = _shorts_cached(limit, dur_ms, sig)
     if cached is not None:
         return handler._json(cached)
 
     mids = _shorts_candidates(600, where, wparams)
+    # Phase 2b：按 AI 剧情桥段标签过滤候选
+    if plot_tag_id > 0 and mids:
+        try:
+            with A.user_db() as conn:
+                tag_mids = {int(r[0]) for r in conn.execute(
+                    "SELECT metadata_id FROM media_plot_tags WHERE tag_id = ?", (plot_tag_id,)
+                ).fetchall()}
+            mids = [m for m in mids if m in tag_mids]
+        except Exception:
+            pass
     if not mids:
         # 范围里一部都没有（例如只选了网盘库，而刷一刷只吃本地盘）——
         # 明确说出来，别让用户以为是坏了
@@ -1361,6 +1377,30 @@ def shorts(handler, query, *_):
                     meta_info[int(r["id"])] = (_text(r["actors"]), _text(r["studio"]))
         except Exception:
             meta_info = {}
+    # Phase 2b：批量查候选片的剧情章节与桥段标签（与亮点视觉打分有机融合）
+    chap_by_mid: dict[int, list[dict]] = {}
+    tags_by_mid: dict[int, list[str]] = {}
+    try:
+        ids = ",".join(str(int(m)) for m in mids[:400])
+        with A.user_db() as conn:
+            for r in conn.execute(
+                f"SELECT metadata_id, idx, start_ms, end_ms, kind, title, quote_ms, quote_text, spoiler "
+                f"FROM media_chapters WHERE metadata_id IN ({ids}) ORDER BY metadata_id, idx"
+            ).fetchall():
+                chap_by_mid.setdefault(int(r["metadata_id"]), []).append(dict(r))
+            for tr in conn.execute(
+                f"SELECT mpt.metadata_id, pt.name FROM media_plot_tags mpt "
+                f"JOIN plot_tags pt ON pt.id = mpt.tag_id WHERE mpt.metadata_id IN ({ids}) "
+                f"ORDER BY pt.count DESC"
+            ).fetchall():
+                lst = tags_by_mid.setdefault(int(tr["metadata_id"]), [])
+                nm = str(tr["name"] or "").strip()
+                if nm and nm not in lst and len(lst) < 3:
+                    lst.append(nm)
+    except Exception:
+        chap_by_mid = {}
+        tags_by_mid = {}
+
     rows: list[dict] = []
     pending = 0
     miss: list[int] = []               # 没扫过分的，交给后台慢慢补
@@ -1373,41 +1413,78 @@ def shorts(handler, query, *_):
         if len(rows) >= scan_cap:
             break
         _ta = time.time()
-        # **用 amane 原路径判断本地盘，并且不做路径映射**（2026-11-14 23:1x 实测）：
-        # 批量遍历时 `_readable()` 会对每条路径做 `os.path.exists`，碰上 `/media2`
-        # 的 FUSE 挂载点，一条就 200ms —— 「只刷某一个库」被拖到 45 秒就是这么来的。
-        # 这里只要 `/media/` 开头的（本地盘），判定完再选文件，全程不碰文件系统。
         files = [f for f in _media_files(mid, readable=False)
                  if str(f.get("apath") or "").replace("\\", "/").startswith(SHORTS_LOCAL_PREFIX)]
         _t_files += time.time() - _ta
         if not files:
             continue
-        target = _pick(files, "")
-        if target is None:
-            continue
-        # 网盘不刷：上面已按 `/media/` 前缀筛过，这里不再逐条探测（`_is_remote_fast`
-        # 也只读配置/挂载表，但没必要在 200 次循环里重复）。
+        # 候选循环全程不碰磁盘 stat（readable=False 且已筛本地盘前缀），直接取最大文件
+        target = max(files, key=lambda f: f["size"])
         blob = _read_scores(cfg, target["id"])
         total = float(blob.get("duration") or 0) if blob else 0.0
         if total <= 0:
             total = float(target["duration"] or 0)
         if total <= 0:
             total = _runtime_seconds(mid)
-        # 弹幕优先**在刷一刷里关掉**（用户 2026-11-14 23:34：「感觉没意义，这里应该让用户
-        # 刷到的是没看过的推荐内容」）。注意只关这一条路径 —— `_annotation_ms()` 本身保留，
-        # 详情页的高光条等别处还在用，别顺手删。
-        if blob:
+
+        # Phase 2b 四档热度池分类
+        chaps = chap_by_mid.get(mid) or []
+        plot_chaps = [c for c in chaps if c.get("kind") == "plot" and not c.get("spoiler")]
+        nsfw_chaps = [c for c in chaps if c.get("kind") == "nsfw"]
+        item_dur_ms = dur_ms
+        chapter_title = ""
+        heat = 3
+        if plot_chaps and (pace == "plot" or (pace == "auto" and boost_heat == 0 and random.random() < 0.45)):
+            # Heat 1：SFW 剧情高张力钩子，对齐台词前 0.5s，拉长到 14s
+            pick_c = random.choice(plot_chaps[:3])
+            qms = int(pick_c.get("quote_ms") or pick_c.get("start_ms") or 0)
+            start = max(0, qms - 500)
+            item_dur_ms = max(dur_ms, 14000)
+            score = 0.85
+            scored = 1
+            heat = 1
+            chapter_title = str(pick_c.get("title") or "")
+        elif plot_chaps and nsfw_chaps and pace != "heat" and random.random() < 0.35:
+            # Heat 2：剧情转折切入点
+            tr_ms = int(nsfw_chaps[0].get("start_ms") or 0)
+            start = max(0, tr_ms - 18000)
+            item_dur_ms = max(dur_ms, 12000)
+            score = 0.82
+            scored = 1
+            heat = 2
+            chapter_title = str(nsfw_chaps[0].get("title") or plot_chaps[-1].get("title") or "")
+        elif blob:
             pts = blob.get("points") or []
             if not pts:
                 continue
-            best = max(pts, key=lambda p: float(p.get("score") or 0))
-            start = int(best["ms"])
-            score = float(best.get("score") or 0)
-            scored = 1
+            # 有机融合：当影片同时有 AI 章节与视觉打分时，高能段优先从 nsfw 章节区间内挑选视觉打分最高的瞬间！
+            nsfw_pts = []
+            if nsfw_chaps:
+                for p in pts:
+                    pms = int(p.get("ms") or 0)
+                    for nc in nsfw_chaps:
+                        if int(nc.get("start_ms") or 0) <= pms <= int(nc.get("end_ms") or 0):
+                            nsfw_pts.append((p, nc))
+                            break
+            if nsfw_pts:
+                best, hit_nc = max(nsfw_pts, key=lambda pair: float(pair[0].get("score") or 0))
+                start = int(best["ms"])
+                score = float(best.get("score") or 0)
+                scored = 1
+                heat = 4
+                chapter_title = str(hit_nc.get("title") or "")
+            else:
+                best = max(pts, key=lambda p: float(p.get("score") or 0))
+                start = int(best["ms"])
+                score = float(best.get("score") or 0)
+                scored = 1
+                # 后半段高潮归入 Heat 4，其余高视觉分归入 Heat 3
+                heat = 4 if (total > 0 and (start / 1000.0) >= total * 0.5) else 3
+                for c in chaps:
+                    if int(c.get("start_ms") or 0) <= start <= int(c.get("end_ms") or 0):
+                        chapter_title = str(c.get("title") or "")
+                        break
         else:
-            # 2.6.1.53（用户 22:08）：**没打分的先纯随机上场**。
-            # 冷启动时如果只回「算过分」的，列表就是空的（用户 22:06 遇到的「能刷的太少」）。
-            # 随机点避开片头 logo 与片尾字幕，和抽帧区间同口径。
             if total <= 60:
                 miss.append(mid)
                 continue
@@ -1416,88 +1493,120 @@ def shorts(handler, query, *_):
             start = random.randint(lo, max(lo + 1, hi - dur_ms // 1000)) * 1000
             score = 0.0
             scored = 0
+            heat = 3
             pending += 1
             miss.append(mid)
-        # 末尾太近就往前挪，免得一条 10 秒的片段只剩 2 秒
-        if total > 0 and start + dur_ms > total * 1000:
-            start = max(0, int(total * 1000) - dur_ms - 1000)
+        if total > 0 and start + item_dur_ms > total * 1000:
+            start = max(0, int(total * 1000) - item_dur_ms - 1000)
         _actors, _studio = meta_info.get(mid, ("", ""))
+        _pref = _pref_score(_actors, _studio) if has_pref else 0.0
+        if heat == 3 and _pref >= 0.65:
+            heat = 4
         rows.append({
             "meta_id": mid,
             "file_id": target["id"],
             "start": round(start / 1000.0, 1),
-            "dur": round(dur_ms / 1000.0, 1),
+            "dur": round(item_dur_ms / 1000.0, 1),
             "cover": f"/api/user/highlights/{target['id']}/{int(round(start / 1000.0 * 1000))}.jpg",
             "score": score,
-            "skin": 0.0 if not scored else 0.0,
+            "skin": 0.0,
             "scored": scored,
-            # 偏好分只在内部用来排序，不返回给客户端（用户 22:06：别把「为什么推这条」写出来）
-            "pref": _pref_score(_actors, _studio) if has_pref else 0.0,
+            "heat": heat,
+            "chapter_title": chapter_title,
+            "plot_tags": tags_by_mid.get(mid, []),
+            "pref": _pref,
         })
 
     _loop_s = time.time() - _t_loop
     if _loop_s > 2.0:
-        # 正常应 <1s（2026-11-14 23:2x 修掉 `_readable` 的逐条 stat 后：全库 0.9s、
-        # 单库 0.26s）。超过 2s 记一笔，下次再慢能直接看出是取文件那步还是打分那步。
         A.log("shorts 候选扫描慢: %.1fs / 看 %d 候选 / 出 %d 条 | 取文件 %.1fs"
               % (_loop_s, len(mids), len(rows), _t_files))
 
-    # 2.6.1.58：**三池、各自打乱、按「人工标注 > 画面打分 > 纯随机」排**。
-    #   弹幕池：用户自己标过「这段好」的时刻，永远最先出现；
-    #   打分池：算法选出的高光；
-    #   随机池：还没扫到的片，保证冷启动也有得刷（也是「探索」的来源）。
-    #   每池各自 shuffle，所以每次进来顺序都不同（用户 22:06「每次进来都一样」）。
-    #   TODO（用户 22:08）：把收藏/评论/评分/完成度按演员·标签聚合进权重，
-    #   并**固定保留一部分随机池**做探索，防止越刷越窄（算法收敛）。
-    anno_rows: list[dict] = [r for r in rows if int(r.get("scored") or 0) == 2]
-    scored_rows: list[dict] = [r for r in rows if int(r.get("scored") or 0) == 1]
-    plain_rows: list[dict] = [r for r in rows if int(r.get("scored") or 0) == 0]
-    random.shuffle(anno_rows)
-    if has_pref and len(scored_rows) >= 2:
-        # 偏好加权 + **防收敛**（用户 22:08 / 23:26）：
-        #   70% 的坑位按「偏好 0.6 + 画面 0.4」加权随机挑；
-        #   剩下 30% 从「没走偏好」的池子里随机补 —— 那是**探索位**，
-        #   保证不会因为偏好把自己锁死在一个演员/一个厂里越刷越窄。
-        n_explore = max(1, int(round(limit * EXPLORE_RATIO)))
-        n_pref = max(1, limit - n_explore)
-        weights = [0.6 * float(r.get("pref") or 0.0) + 0.4 * float(r.get("score") or 0.0)
-                   for r in scored_rows]
-        picked = _weighted_pick(scored_rows, weights, n_pref)
-        picked_ids = set(id(r) for r in picked)
-        rest = [r for r in scored_rows if id(r) not in picked_ids]
-        # 剩下的坑位用「没被抽中的打分段 + 没打过分的随机段」混着补满 ——
-        # 这一截就是探索区：里面既有高分但没被偏好选中的，也有完全随机的。
-        # 注意**不能**只取 n_explore 条，那样总数会缩水（第一版就写成上限了，20 条变 9 条）。
-        tail = rest + plain_rows
-        random.shuffle(tail)
-        rows = anno_rows + picked + tail
-    else:
-        # 还没有任何偏好信号（新用户）：三池各自打乱，纯随机
-        random.shuffle(scored_rows)
-        random.shuffle(plain_rows)
-        rows = anno_rows + scored_rows + plain_rows
-    rows = rows[:limit]
+    # Phase 2b：波浪形热度编排（1-2 暖场 → 3-5 渐进 → 6+ 高潮且每 4-5 条插 1 条换气）
+    p1 = [r for r in rows if int(r.get("heat") or 3) == 1]
+    p2 = [r for r in rows if int(r.get("heat") or 3) == 2]
+    p3 = [r for r in rows if int(r.get("heat") or 3) == 3]
+    p4 = [r for r in rows if int(r.get("heat") or 3) == 4]
+    for pool in (p1, p2, p3, p4):
+        random.shuffle(pool)
+        if has_pref:
+            pool.sort(key=lambda r: -(0.5 * float(r.get("pref") or 0) + 0.5 * float(r.get("score") or 0)) + random.random() * 0.35)
+
+    def _pop_from(order_pools: list[list[dict]]) -> dict | None:
+        for pl in order_pools:
+            if pl:
+                return pl.pop(0)
+        return None
+
+    arranged: list[dict] = []
+    for slot in range(limit):
+        if pace == "plot":
+            pick = _pop_from([p1, p2, p3, p4])
+        elif pace == "heat" or boost_heat == 1:
+            pick = _pop_from([p4, p3, p2, p1])
+        else:
+            if slot < 2:
+                pick = _pop_from([p1, p2, p3, p4])
+            elif slot < 5:
+                pick = _pop_from([p2, p3, p4, p1])
+            elif (slot - 5) % 5 == 4:
+                # 每 5 条插 1 条换气位
+                pick = _pop_from([p1, p2, p3, p4])
+            else:
+                pick = _pop_from([p4, p3, p2, p1])
+        if pick is None:
+            break
+        arranged.append(pick)
+    rows = arranged
     brief = _meta_brief([r["meta_id"] for r in rows])
+    pal_map: dict[int, dict] = {}
+    try:
+        from core.palette import palettes_for_ids
+        pal_map = palettes_for_ids([int(r["meta_id"]) for r in rows])
+    except Exception:
+        pal_map = {}
+    # 内联窗口字幕 cues（仅取 [start, start+dur] 内最多 12 条，硬字幕片设 hardsub=True）
+    cues_fn = None
+    try:
+        import sys
+        for mod in list(sys.modules.values()):
+            if mod is not None and hasattr(mod, "get_cues_for_item"):
+                cues_fn = getattr(mod, "get_cues_for_item")
+                break
+    except Exception:
+        cues_fn = None
     for r in rows:
         info = brief.get(r["meta_id"]) or {}
         r["number"] = info.get("number", "")
         r["title"] = info.get("title", "")
         r["runtime"] = info.get("runtime", 0)
-        # 铺底/占位优先用**影片海报**（一定有）；首帧可能还没抽出来（2.6.1.90）
         r["poster"] = info.get("poster", "")
-        # 右侧栏：女优名 + 头像 + id（2.6.2.16，仿抖音；id 用来跳演员详情）
         r["actor"] = info.get("actor", "")
         r["actor_img"] = info.get("actor_img", "")
         r["actor_id"] = info.get("actor_id", 0)
-    # 有没扫过的就丢一个到后台 —— 用户这次刷到的少，下次打开会更多
+        if int(r["meta_id"]) in pal_map:
+            r["palette"] = pal_map[int(r["meta_id"])]
+        r["hardsub"] = False
+        r["cues"] = []
+        if cues_fn is not None:
+            try:
+                all_cues, is_hs = cues_fn(int(r["meta_id"]))
+                r["hardsub"] = bool(is_hs)
+                if not is_hs and all_cues:
+                    s_ms = int(float(r["start"]) * 1000)
+                    e_ms = s_ms + int(float(r["dur"]) * 1000)
+                    win = [
+                        {"s": round(c["s"] / 1000.0, 2), "e": round(c["e"] / 1000.0, 2), "t": c["t"]}
+                        for c in all_cues
+                        if c["e"] >= s_ms and c["s"] <= e_ms
+                    ][:12]
+                    r["cues"] = win
+            except Exception:
+                pass
     _kick_scan(miss)
-    payload = {"ok": True, "items": rows, "pending": pending, "scan_version": SCAN_VERSION}
-    # 2.6.1.81（用户 00:09）：**结果缓存 3 分钟**。
-    # 以前每次进负一屏都要重扫候选（`_shorts_candidates(600)` + 逐条读 scores/media），
-    # 冷启动要等好几秒。缓存后同一批人在 3 分钟内再进来是瞬开；
-    # 池子本身带随机（三池 shuffle），3 分钟换一批对「刷」的体感没有损失。
+    payload = {"ok": True, "items": rows, "pending": pending, "scan_version": SCAN_VERSION, "pace": pace}
     with _SHORTS_LOCK:
-        _SHORTS_CACHE[_shorts_key(limit, dur_ms, (where, wparams))] = (time.time(), payload)
+        _SHORTS_CACHE[_shorts_key(limit, dur_ms, sig)] = (time.time(), payload)
     return handler._json(payload)
 
 
@@ -2538,7 +2647,7 @@ def preview_meta(handler, query, mid, *_):
     if target is None:
         return handler._json({"ok": False, "reason": "指定版本不在这条下"})
     src = target["path"]
-    if not src or not os.path.isfile(src):
+    if not src or not _file_exists(src, cfg):
         return handler._json({"ok": False, "reason": "文件不在线"})
     root = _preview_root(cfg, target["id"])
     meta_file = os.path.join(root, "meta.json")

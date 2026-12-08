@@ -38,13 +38,14 @@ const NAV_KEYWORDS: Record<string, string> = {
   'list': '抽卡 每轮 张数 列表 默认 开关 chouka liebiao ck',
   'player': '播放 解码 硬解 软解 缓冲 代理 字幕 弹幕 后台 画中画 手势 bofang zimu danmu jiema bf',
   'shorts': '刷一刷 后台 素材 占用 片段 预取 光晕 shuayishua sys',
+  'ai': 'AI 智能 分析 字幕 剧情 章节 轻小说 回填 llm key api zhineng juqing',
+  'visual_channels': '剧照 图鉴 视觉 频道 向量 预热 找类似 画风 juzhao tujian shijue pindao yure',
   'preview': '进度条 预览 雪碧图 截帧 预生成 清理 磁盘 jindutiao yulan jdt',
   'cache': '空间 缓存 清理 容量 上限 占用 磁盘 图片 删除 清空 释放 重置 kongjian huancun qingli kj hc',
   'subtitlemgr': '字幕 中字 外挂 健康检查 搜索队列 置信度 无字幕 外文 下载 zimu zizhang jiancha jk',
   'offline': '下载 离线 队列 wifi 限速 上限 空间 删除 xiazai lixian xz',
   'organize': '标签 系列 别名 检索 资料 自定义 整理 删除 重置 清空 ziliao zhengli biaoqian xilie bq',
   'backup': '备份 导出 导入 迁移 恢复 还原 收藏 评分 历史 beifen daoru daochu bf',
-  'tools': '入库 还行 队列 清理 管理 后台 ruku guanli rk',
   'logexport': '日志 导出 txt 排障 反馈 抓日志 诊断 rizhi daochu rz'
 };
 
@@ -66,6 +67,8 @@ const GROUPS: NavGroup[] = [
     key: 'player', title: '播放', rows: [
       { key: 'player', icon: $r('sys.symbol.play_circle'), label: '播放设置', desc: '播放方式、字幕弹幕与解码缓冲', url: 'pages/PlayerSettingsPage', selfOnly: false },
       { key: 'shorts', icon: $r('sys.symbol.wand_and_stars'), label: '刷一刷', desc: '负一屏素材预备、范围与背景', url: 'pages/ShortsSettingsPage', selfOnly: false },
+      { key: 'ai', icon: $r('sys.symbol.wand_and_stars'), label: 'AI 与智能分析', desc: '剧情拆解、回填、预算护栏与视觉引擎', url: 'pages/SettingsAiPage', selfOnly: false },
+      { key: 'visual_channels', icon: $r('sys.symbol.rectangle_stack'), label: '画廊管理', desc: '管理画廊主题与视觉风格频道', url: 'pages/VisualChannelsPage', selfOnly: false },
       { key: 'preview', icon: $r('sys.symbol.film'), label: '进度条预览', desc: '雪碧图预生成与占用上限', url: 'pages/PreviewSettingsPage', selfOnly: false }
     ]
   },
@@ -237,6 +240,10 @@ struct SettingsPage {
   private open(row: NavRow): void {
     if (row.key === 'logexport') {
       this.exportLog();
+      return;
+    }
+    if (row.key === 'visual_channels') {
+      router.pushUrl({ url: row.url, params: { manage: true } });
       return;
     }
     router.pushUrl({ url: row.url });

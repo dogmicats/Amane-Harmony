@@ -66,14 +66,40 @@ export struct HeroBanner {
    *
    * 索引越界就回第一张；主色重取 —— 否则顶部换成了另一部片，底部那团光还是上一部的颜色。
    */
+  @State private failedFanart: Record<number, boolean> = {};
+
+  private heroImageSrc(item: MediaItem): string {
+    const usePoster: boolean = this.failedFanart[item.id] === true || item.fanart.length === 0;
+    const raw: string = usePoster ? (item.poster.length > 0 ? item.poster : item.fanart) : item.fanart;
+    return Store.I.img(raw);
+  }
+
+  private markFanartFailed(item: MediaItem): void {
+    if (item.fanart.length === 0 || item.poster.length === 0 || this.failedFanart[item.id] === true) {
+      return;
+    }
+    const next: Record<number, boolean> = {};
+    const keys: string[] = Object.keys(this.failedFanart);
+    for (let i = 0; i < keys.length; i++) {
+      const k: number = Number(keys[i]);
+      if (this.failedFanart[k]) {
+        next[k] = true;
+      }
+    }
+    next[item.id] = true;
+    this.failedFanart = next;
+  }
+
   private onItemsChanged(): void {
+    const nowId: number = this.items.length > 0 ? this.items[0].id : -1;
     if (this.current >= this.items.length) {
       this.current = 0;
     }
+    if (this.firstId !== -1 && nowId === this.firstId) {
+      return;
+    }
     this.tintFor = -1;
     this.loadTint(this.current);
-    // 首部换了才淡入：同一部（比如只是推荐行刷新）不该有动画
-    const nowId: number = this.items.length > 0 ? this.items[0].id : -1;
     if (this.firstId !== -1 && nowId !== this.firstId) {
       this.swapFade();
     }
@@ -126,11 +152,14 @@ export struct HeroBanner {
         Swiper() {
           ForEach(this.items, (item: MediaItem) => {
             Stack({ alignContent: Alignment.BottomStart }) {
-              Image(Store.I.img(item.fanart.length > 0 ? item.fanart : item.poster))
+              Image(this.heroImageSrc(item))
                 .width('100%')
                 .height('100%')
                 .objectFit(ImageFit.Cover)
                 .backgroundColor(Theme.CARD)
+                .onError(() => {
+                  this.markFanartFailed(item);
+                })
                 // 2026-11-16 用户：大图上不该把负一屏拉出来（挡住「右滑进负一屏」的误触），
                 // 但下面「立即播放 / 详情」那一行要留着可以拉。用首页既有的
                 // rowTouchAt 机制把这一划标成「这一块归我」，父层就不会抢。
@@ -140,11 +169,11 @@ export struct HeroBanner {
                   }
                 })
 
-              // 顶部渐隐暗角（2.8.2 P2）：柔和护航状态栏与顶部玻璃胶囊，不压脏中心海报画面。
+              // 顶部渐隐暗角（2.8.2 P2）：显式定位在顶部，柔和护航状态栏与顶部玻璃胶囊，不压脏中心海报画面。
               Column()
                 .width('100%')
                 .height('30%')
-                .align(Alignment.TopStart)
+                .position({ x: 0, y: 0 })
                 .linearGradient({
                   angle: 180,
                   colors: [['#38000000', 0], ['#14000000', 0.55], ['#00000000', 1]]

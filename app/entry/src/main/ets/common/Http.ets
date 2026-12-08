@@ -54,8 +54,8 @@ async function call(url: string, method: http.RequestMethod, token: string, body
   }
 }
 
-export async function httpGet(url: string, token: string): Promise<string> {
-  return call(url, http.RequestMethod.GET, token, '');
+export async function httpGet(url: string, token: string, timeoutMs: number = 25000): Promise<string> {
+  return call(url, http.RequestMethod.GET, token, '', timeoutMs);
 }
 
 /**

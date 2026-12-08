@@ -10,6 +10,7 @@
 from __future__ import annotations
 
 import core.logic as _L
+from core.palette import compute_and_store_palette, get_cached_palette, schedule_palette_warm, warm_recent_palettes
 
 _L.export_to(globals())
 
@@ -102,8 +103,32 @@ class ItemMixin(object):
         data["position"] = round(hist["position"], 1) if hist else 0
         data["duration"] = round(hist["duration"], 1) if hist else 0
         data["finished"] = bool(hist["finished"]) if hist else False
+        pal = get_cached_palette(int(metadata_id))
+        if pal is not None:
+            data["palette"] = pal
+        else:
+            schedule_palette_warm(int(metadata_id))
         data.update(EXT.call("item_extra", int(metadata_id)))
         self._json(data)
+
+    @route("GET", r"/api/user/palette/(\d+)")
+    def palette_get(self, query, metadata_id, *_) -> None:
+        """按需获取/提取单部影片的电影级 4 色色卡（OKLCH）。"""
+        force = ((query.get("force") or [""])[0]).strip() in ("1", "true", "yes")
+        pal = compute_and_store_palette(int(metadata_id), force=force)
+        if pal is None:
+            return self._json({"ok": False, "palette": None})
+        self._json({"ok": True, "palette": pal})
+
+    @route("POST", r"/api/user/palette/warm")
+    def palette_warm(self, query, *_) -> None:
+        """后台批量预热最近影片的电影色卡（不阻塞请求）。"""
+        body = self._body() or {}
+        try:
+            limit = int(body.get("limit") or 60)
+        except (TypeError, ValueError):
+            limit = 60
+        self._json(warm_recent_palettes(limit))
 
     @route("GET", r"/api/user/item/(\d+)/similar")
     def item_similar(self, query, metadata_id, *_) -> None:

@@ -91,9 +91,6 @@ struct SettingsHomePage {
 
   private baseEntries(home: HomeData): RowEntry[] {
     const out: RowEntry[] = [];
-    if (BuildConfig.ENABLE_ACTORS) {
-      out.push({ key: 'cast', title: '甄选', desc: '多条件自由组合筛片', on: true });
-    }
     out.push({
       key: 'continue',
       title: '继续观看',
@@ -102,8 +99,8 @@ struct SettingsHomePage {
     });
     out.push({
       key: 'banner',
-      title: '每日推荐',
-      desc: '每天固定一批横幅',
+      title: '发现舱（推荐 / 画廊 / 桥段）',
+      desc: '每日推荐、画廊与剧情桥段合一',
       on: true
     });
     for (let i = 0; i < home.rows.length; i++) {
@@ -147,13 +144,16 @@ struct SettingsHomePage {
 
   private titleOf(key: string): string {
     if (key === 'cast') {
-      return '甄选';
+      return '高级筛选';
+    }
+    if (key === 'visual_channels') {
+      return '画廊';
     }
     if (key === 'continue') {
       return '继续观看';
     }
     if (key === 'banner') {
-      return '每日推荐';
+      return '发现舱（推荐 / 画廊 / 桥段）';
     }
     if (key.startsWith('row:')) {
       return `媒体库 ${key.substring(4)}`;

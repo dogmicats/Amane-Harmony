@@ -564,6 +564,17 @@ export struct ActorsTab {
       })
       if (this.items.length > 0) {
         GlassCapsule({
+          label: '雷达',
+          fs: 12,
+          padH: 9,
+          padV: 8,
+          radius: 12,
+          mat: true,
+          onTap: () => {
+            router.pushUrl({ url: 'pages/RadarPage' });
+          }
+        })
+        GlassCapsule({
           label: '快选',
           fs: 12,
           padH: 9,

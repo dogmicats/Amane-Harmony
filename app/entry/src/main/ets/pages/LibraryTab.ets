@@ -167,6 +167,9 @@ export struct LibraryTab {
   @State titleW: number = 0;
   @State actsW: number = 0;
   @State swipeSignal: number = 0;
+  @State multiSignal: number = 0;
+  @State multiActive: boolean = false;
+  @State triageReady: boolean = false;
   @StorageProp('nav_bar_hidden') navHidden: boolean = false;
   @StorageProp('amaneNavInset') navInset: number = 0;
 
@@ -908,6 +911,10 @@ export struct LibraryTab {
           // 一滚动这段留白就跟着内容滚走，海报钻进标题栏底下给玻璃采样。
           headerTopPad: this.topInset + BAR_H + 4,
           swipeSignal: this.swipeSignal,
+          multiSignal: this.multiSignal,
+          onMultiChange: (on: boolean) => {
+            this.multiActive = on;
+          },
           gachaOn: $gachaOn,
           showSort: $showSort,
           showFilter: $showFilter,
@@ -928,9 +935,9 @@ export struct LibraryTab {
         // 它不参与 Stack 的布局流，所以展开/收起时下面的网格**一帧都不动**。
         this.SearchLayer()
 
-        // 右下角快选玻璃圆钮：完全还给顶栏「媒体库 ‹ 库名 ›」宽度，单手直接拇指触发
-        if (!this.gachaOn && !this.showSort && !this.showFilter && !this.searchOpen) {
-          Column() {
+        // 右下角快选玻璃圆钮：完全还给顶栏宽度，单手拇指触发
+        if (!this.gachaOn && !this.showSort && !this.showFilter && !this.searchOpen && !this.multiActive) {
+          Column({ space: 10 }) {
             this.SwipeOrb()
           }
           .width('100%')

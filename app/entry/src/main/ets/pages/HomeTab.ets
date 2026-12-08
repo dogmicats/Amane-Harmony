@@ -1,4 +1,4 @@
-import { promptAction, router } from '@kit.ArkUI';
+import { curves, promptAction, router } from '@kit.ArkUI';
 import { display } from '@kit.ArkUI';
 import { BusinessError } from '@kit.BasicServicesKit';
 import { util } from '@kit.ArkTS';
@@ -25,6 +25,27 @@ import { BannerRow } from '../view/BannerRow';
 import { GlowOrb, ParticleField } from '../view/Fx';
 import { GlassBox, GlassIcon, PageTitle } from '../view/GlassKit';
 import { HeroGlassSkeleton, HomeGlassSkeleton } from '../view/Skeleton';
+import { PlotTagItem, PlotTagPageParams, fetchPlotTags } from '../common/ChaptersApi';
+
+interface HomeVisualChannel {
+  id: number;
+  name: string;
+  cover: string;
+  covers?: string[];
+  source?: string;
+}
+
+interface HomeVisualChannelsResp {
+  ok: boolean;
+  items: HomeVisualChannel[];
+  indexed_movies?: number;
+  pool_ready?: boolean;
+  warming?: boolean;
+}
+
+interface VisualNavParams {
+  channelId?: number;
+}
 
 /** 首页「媒体库」一栏的一张卡（2.5.5.4）。 */
 interface LibCard {
@@ -387,6 +408,293 @@ struct LibCardCell {
   }
 }
 
+/**
+ * 发现舱横版双缓冲渐隐轮播倒影卡（画廊 / 剧情桥段共用）：
+ *  - 彻底修复 ArkUI `@Builder` 按值传参不响应问题：双层 `Image`（A/B 缓冲）直出在 `build()`；
+ *  - 真·渐进渐出（750ms EaseInOut）：新图先加载到隐藏缓冲层，`onComplete` 到位后再平滑溶解，
+ *    外网慢网下也零黑屏闪烁；
+ *  - 底部零间隙复刻首页「媒体库」同款 hosplayer 32vp 镜像倒影，本体与倒影共用同一对 A/B 缓冲，逐帧同步溶解。
+ */
+@Component
+struct DeckReflectCard {
+  @Prop cardW: number = 214;
+  @Prop title: string = '';
+  @Prop badge: string = '';
+  @Prop subline: string = '';
+  @Prop @Watch('onCoversOrTick') covers: string[] = [];
+  @Prop fallbackCover: string = '';
+  @Prop @Watch('onCoversOrTick') tick: number = 0;
+  @Prop stagger: number = 0;
+  onTap: () => void = () => {};
+
+  @State private srcA: string = '';
+  @State private srcB: string = '';
+  @State private alphaA: number = 1;
+  @State private alphaB: number = 0;
+  @State private topIsB: boolean = false;
+  private rawA: string = '';
+  private rawB: string = '';
+  private decodedA: boolean = false;
+  private decodedB: boolean = false;
+  private pendingSlot: string = '';
+
+  private resolveDeckCover(raw: string): string {
+    if (raw.length === 0) {
+      return '';
+    }
+    const u: string = Store.I.img(raw);
+    if (u.indexOf('/img?') >= 0 && u.indexOf('&w=') < 0 && u.indexOf('?w=') < 0) {
+      return `${u}&w=480`;
+    }
+    return u;
+  }
+
+  private pool(): string[] {
+    if (this.covers.length > 0) {
+      return this.covers;
+    }
+    if (this.fallbackCover.length > 0) {
+      return [this.fallbackCover];
+    }
+    return [];
+  }
+
+  aboutToAppear(): void {
+    const list: string[] = this.pool();
+    if (list.length > 0) {
+      const firstRaw: string = list[this.stagger % list.length];
+      this.rawA = firstRaw;
+      this.srcA = this.resolveDeckCover(firstRaw);
+      this.alphaA = 1;
+      this.topIsB = false;
+      this.rawB = '';
+      this.srcB = '';
+      this.alphaB = 0;
+      this.decodedA = false;
+      this.decodedB = false;
+      this.pendingSlot = '';
+    }
+  }
+
+  private onCoversOrTick(): void {
+    const list: string[] = this.pool();
+    if (list.length === 0) {
+      return;
+    }
+    if (this.srcA.length === 0 && this.srcB.length === 0) {
+      const firstRaw: string = list[this.stagger % list.length];
+      this.rawA = firstRaw;
+      this.srcA = this.resolveDeckCover(firstRaw);
+      this.alphaA = 1;
+      this.topIsB = false;
+      return;
+    }
+    if (list.length <= 1) {
+      return;
+    }
+    const targetRaw: string = list[(this.tick + this.stagger) % list.length];
+    const currentRaw: string = this.topIsB ? this.rawB : this.rawA;
+    if (targetRaw === currentRaw) {
+      return;
+    }
+    if (!this.topIsB) {
+      if (this.rawB === targetRaw && this.decodedB) {
+        this.pendingSlot = '';
+        this.alphaB = 0;
+        this.topIsB = true;
+        animateTo({ duration: 650, curve: Curve.EaseInOut }, () => {
+          this.alphaB = 1;
+        });
+      } else {
+        this.pendingSlot = 'B';
+        this.decodedB = false;
+        this.alphaB = 0;
+        this.rawB = targetRaw;
+        this.srcB = this.resolveDeckCover(targetRaw);
+      }
+    } else {
+      if (this.rawA === targetRaw && this.decodedA) {
+        this.pendingSlot = '';
+        this.alphaA = 0;
+        this.topIsB = false;
+        animateTo({ duration: 650, curve: Curve.EaseInOut }, () => {
+          this.alphaA = 1;
+        });
+      } else {
+        this.pendingSlot = 'A';
+        this.decodedA = false;
+        this.alphaA = 0;
+        this.rawA = targetRaw;
+        this.srcA = this.resolveDeckCover(targetRaw);
+      }
+    }
+  }
+
+  private onLayerComplete(slot: string, loadingStatus: number): void {
+    if (loadingStatus !== 1) {
+      return;
+    }
+    if (slot === 'A') {
+      this.decodedA = true;
+      if (this.pendingSlot === 'A') {
+        this.pendingSlot = '';
+        this.alphaA = 0;
+        this.topIsB = false;
+        animateTo({ duration: 650, curve: Curve.EaseInOut }, () => {
+          this.alphaA = 1;
+        });
+      }
+    } else {
+      this.decodedB = true;
+      if (this.pendingSlot === 'B') {
+        this.pendingSlot = '';
+        this.alphaB = 0;
+        this.topIsB = true;
+        animateTo({ duration: 650, curve: Curve.EaseInOut }, () => {
+          this.alphaB = 1;
+        });
+      }
+    }
+  }
+
+  build() {
+    Column() {
+      // 主画面（严格横向 120vp，底层不透明常驻 + 顶层解码就绪后 0→1 叠化，彻底零黑闪）
+      Stack({ alignContent: Alignment.BottomStart }) {
+        Column()
+          .width('100%')
+          .height('100%')
+          .backgroundColor(Theme.CARD_HI)
+          .zIndex(0)
+
+        if (this.srcA.length > 0) {
+          Image(this.srcA)
+            .width('100%')
+            .height('100%')
+            .objectFit(ImageFit.Cover)
+            .opacity(this.alphaA)
+            .zIndex(this.topIsB ? 1 : 2)
+            .onComplete((ev) => {
+              if (ev !== undefined && ev !== null) {
+                this.onLayerComplete('A', ev.loadingStatus);
+              }
+            })
+        }
+
+        if (this.srcB.length > 0) {
+          Image(this.srcB)
+            .width('100%')
+            .height('100%')
+            .objectFit(ImageFit.Cover)
+            .opacity(this.alphaB)
+            .zIndex(this.topIsB ? 2 : 1)
+            .onComplete((ev) => {
+              if (ev !== undefined && ev !== null) {
+                this.onLayerComplete('B', ev.loadingStatus);
+              }
+            })
+        }
+
+        Column()
+          .width('100%')
+          .height('100%')
+          .linearGradient({
+            angle: 180,
+            colors: [['#00000000', 0.25], ['#660B0B10', 0.66], ['#E60B0B10', 1.0]]
+          })
+          .zIndex(3)
+
+        Column({ space: 3 }) {
+          Row({ space: 6 }) {
+            Text(this.title)
+              .fontSize(14)
+              .fontWeight(FontWeight.Bold)
+              .fontColor('#FFFFFF')
+              .maxLines(1)
+              .textOverflow({ overflow: TextOverflow.Ellipsis })
+              .layoutWeight(1)
+            if (this.badge.length > 0) {
+              Text(this.badge)
+                .fontSize(9.5)
+                .fontWeight(FontWeight.Medium)
+                .fontColor(Theme.ACCENT_INK)
+                .padding({ left: 6, right: 6, top: 1.5, bottom: 1.5 })
+                .backgroundColor(Theme.accentAlpha(0.24))
+                .borderRadius(6)
+            }
+          }
+          .width('100%')
+          .alignItems(VerticalAlign.Center)
+
+          if (this.subline.length > 0) {
+            Text(this.subline)
+              .fontSize(10.5)
+              .fontColor('#D4FFFFFF')
+              .lineHeight(14.5)
+              .maxLines(1)
+              .textOverflow({ overflow: TextOverflow.Ellipsis })
+              .width('100%')
+          }
+        }
+        .width('100%')
+        .padding({ left: 11, right: 11, bottom: 10 })
+        .alignItems(HorizontalAlign.Start)
+        .zIndex(4)
+      }
+      .width(this.cardW)
+      .height(120)
+      .borderRadius(12)
+      .clip(true)
+      .border({ width: 0.65, color: '#2BFFFFFF' })
+
+      // 镜像倒影（与主画面同步 zIndex + alpha 叠化，不重复解析 URL）
+      Stack({ alignContent: Alignment.TopStart }) {
+        Stack() {
+          if (this.srcA.length > 0) {
+            Image(this.srcA)
+              .width('100%')
+              .height('100%')
+              .objectFit(ImageFit.Cover)
+              .opacity(this.alphaA)
+              .zIndex(this.topIsB ? 1 : 2)
+          }
+          if (this.srcB.length > 0) {
+            Image(this.srcB)
+              .width('100%')
+              .height('100%')
+              .objectFit(ImageFit.Cover)
+              .opacity(this.alphaB)
+              .zIndex(this.topIsB ? 2 : 1)
+          }
+        }
+        .width(this.cardW)
+        .height(120)
+        .scale({ x: 1, y: -1 })
+
+        Column()
+          .width(this.cardW)
+          .height(32)
+          .linearGradient({
+            angle: 180,
+            colors: [
+              ['#7A0B0B0F', 0.0],
+              ['#B80B0B0F', 0.42],
+              ['#FF0B0B0F', 0.84],
+              ['#FF0B0B0F', 1.0]
+            ]
+          })
+      }
+      .width(this.cardW)
+      .height(32)
+      .clip(true)
+    }
+    .width(this.cardW)
+    .onClick(() => {
+      this.onTap();
+    })
+  }
+}
+
 @Component
 export struct HomeTab {
   @Prop @Watch('onRefresh') refreshKey: number = 0;
@@ -420,6 +728,18 @@ export struct HomeTab {
    * 无论怎么淡化都是"换了台"；这一块干脆等真数据，一次画对（2026-11-16 用户反馈）。
    */
   @State heroSkeleton: boolean = false;
+  @State heroItems: MediaItem[] = [];
+  private lastLoadAt: number = 0;
+  private lastSilentAt: number = 0;
+  private loadingInFlight: boolean = false;
+
+  private syncHeroItems(): void {
+    const next: MediaItem[] = this.heroList();
+    if (next.length === this.heroItems.length && next.length > 0 && next[0].id === this.heroItems[0].id) {
+      return;
+    }
+    this.heroItems = next;
+  }
   /** 首页「媒体库」一栏的卡（含自定义封面 / 拼贴海报）。 */
   @State libCards: LibCard[] = [];
   /** 下拉刷新中（Refresh 的双向绑定）。 */
@@ -427,6 +747,175 @@ export struct HomeTab {
   /** 每日推荐的整批理由（纯客户端生成，不占卡片版面）。 */
   @State reasonPack: ReasonPack = emptyReasons();
   @State reasonOn: boolean = true;
+  /** Phase 2a：每日推荐区「影片 | 桥段」两段轻量切换。 */
+  @State dailyMode: string = 'film';
+  @State featuredTropes: PlotTagItem[] = [];
+  /** Phase 4：全库「画廊」首页直达横带。 */
+  @State visualChannels: HomeVisualChannel[] = [];
+  @State visualPoolReady: boolean = false;
+  @State deckAlpha: number = 1;
+  @State deckOffsetX: number = 0;
+  @State deckScale: number = 1;
+  @State deckTick: number = 0;
+  // 发现舱分段滑轨实测位置与宽度（实现原生弹簧一镜到底滑块）
+  @State pillX: number = 0;
+  @State pillW: number = 74;
+  private tabXMap: Record<string, number> = {};
+  private tabWMap: Record<string, number> = {};
+  private deckTimer: number = -1;
+  // 会话稳定加权随机轮换：冷启动、手动下拉刷新、离开超过 30 分钟回来、或点「换一批」才重排，
+  // 切换 Tab / 点进详情再返回时严格保持顺序不跳动，保护用户空间记忆。
+  private allVisualPool: HomeVisualChannel[] = [];
+  private allTropePool: PlotTagItem[] = [];
+  private deckSeed: number = (Date.now() % 999983) + 17;
+  private deckRotatedAt: number = Date.now();
+
+  private seededRand(seed: number, salt: number): number {
+    let x: number = ((seed ^ (salt * 2654435761)) >>> 0) + 0x6D2B79F5;
+    x = Math.imul(x ^ (x >>> 15), 1 | x);
+    x = (x + Math.imul(x ^ (x >>> 7), 61 | x)) ^ x;
+    return (((x ^ (x >>> 14)) >>> 0) + 1) / 4294967297;
+  }
+
+  private pickWeightedVisuals(pool: HomeVisualChannel[], cap: number): HomeVisualChannel[] {
+    if (pool.length <= cap) {
+      return pool.slice();
+    }
+    const scored: Array<[number, HomeVisualChannel]> = [];
+    for (let i = 0; i < pool.length; i++) {
+      const ch: HomeVisualChannel = pool[i];
+      const covN: number = ch.covers !== undefined ? ch.covers.length : (ch.cover.length > 0 ? 1 : 0);
+      const w: number = Math.max(0.8, 0.7 + covN * 0.35);
+      const u: number = this.seededRand(this.deckSeed, ch.id * 31 + 7);
+      scored.push([Math.pow(u, 1 / w), ch]);
+    }
+    scored.sort((a: [number, HomeVisualChannel], b: [number, HomeVisualChannel]) => b[0] - a[0]);
+    const out: HomeVisualChannel[] = [];
+    for (let i = 0; i < Math.min(cap, scored.length); i++) {
+      out.push(scored[i][1]);
+    }
+    return out;
+  }
+
+  private pickWeightedTropes(pool: PlotTagItem[], cap: number): PlotTagItem[] {
+    if (pool.length <= cap) {
+      return pool.slice();
+    }
+    const scored: Array<[number, PlotTagItem]> = [];
+    for (let i = 0; i < pool.length; i++) {
+      const t: PlotTagItem = pool[i];
+      const cnt: number = Math.max(1, t.count || 1);
+      const w: number = 0.8 + Math.log(cnt + 1) * 0.55;
+      const u: number = this.seededRand(this.deckSeed + 97, t.id * 37 + 13);
+      scored.push([Math.pow(u, 1 / w), t]);
+    }
+    scored.sort((a: [number, PlotTagItem], b: [number, PlotTagItem]) => b[0] - a[0]);
+    const out: PlotTagItem[] = [];
+    for (let i = 0; i < Math.min(cap, scored.length); i++) {
+      out.push(scored[i][1]);
+    }
+    return out;
+  }
+
+  private applyDeckRotation(animate: boolean): void {
+    const nextV: HomeVisualChannel[] = this.pickWeightedVisuals(this.allVisualPool, 8);
+    const nextT: PlotTagItem[] = this.pickWeightedTropes(this.allTropePool, 8);
+    if (!animate) {
+      this.visualChannels = nextV;
+      this.featuredTropes = nextT;
+      return;
+    }
+    this.deckAlpha = 0.18;
+    this.deckScale = 0.982;
+    this.visualChannels = nextV;
+    this.featuredTropes = nextT;
+    animateTo({ curve: curves.springMotion(0.36, 0.88) }, () => {
+      this.deckAlpha = 1;
+      this.deckScale = 1;
+    });
+  }
+
+  private rotateDeckSeed(animate: boolean): void {
+    this.deckSeed = ((this.deckSeed * 1664525 + 1013904223) >>> 0) % 999983 + 1;
+    this.deckRotatedAt = Date.now();
+    this.applyDeckRotation(animate);
+  }
+
+  private stopDeckTimer(): void {
+    if (this.deckTimer >= 0) {
+      clearInterval(this.deckTimer);
+      this.deckTimer = -1;
+    }
+  }
+
+  private syncDeckTimer(): void {
+    const need: boolean = this.dailyMode === 'visual' || this.dailyMode === 'trope';
+    if (need && this.deckTimer < 0) {
+      this.deckTimer = setInterval(() => {
+        this.deckTick = this.deckTick + 1;
+      }, 4000);
+    } else if (!need && this.deckTimer >= 0) {
+      this.stopDeckTimer();
+    }
+  }
+
+  private deckOrder(mode: string): number {
+    if (mode === 'visual') {
+      return 1;
+    }
+    if (mode === 'trope') {
+      return 2;
+    }
+    return 0;
+  }
+
+  private recordDeckTab(mode: string, area: Area): void {
+    const x: number = Number(area.position.x) || 0;
+    const w: number = Number(area.width) || 0;
+    if (w <= 0) {
+      return;
+    }
+    this.tabXMap[mode] = x;
+    this.tabWMap[mode] = w;
+    if (this.dailyMode === mode) {
+      this.pillX = x;
+      this.pillW = w;
+    }
+  }
+
+  private switchDailyMode(next: string): void {
+    if (this.dailyMode === next) {
+      return;
+    }
+    const dir: number = this.deckOrder(next) > this.deckOrder(this.dailyMode) ? 1 : -1;
+    const targetX: number = this.tabXMap[next] !== undefined ? this.tabXMap[next] : this.pillX;
+    const targetW: number = this.tabWMap[next] !== undefined ? this.tabWMap[next] : this.pillW;
+    // 一镜到底：先轻柔定轨，再用鸿蒙原生弹簧曲线同步驱动滑块位移与内容区横移淡入
+    this.dailyMode = next;
+    this.syncDeckTimer();
+    this.deckOffsetX = dir * 26;
+    this.deckScale = 0.978;
+    this.deckAlpha = 0.14;
+    animateTo({ curve: curves.springMotion(0.32, 0.86) }, () => {
+      this.pillX = targetX;
+      this.pillW = targetW;
+    });
+    animateTo({ curve: curves.springMotion(0.38, 0.88) }, () => {
+      this.deckOffsetX = 0;
+      this.deckScale = 1;
+      this.deckAlpha = 1;
+    });
+  }
+
+  private discoverySubline(s: HomeSection): string {
+    if (this.dailyMode === 'visual') {
+      return '按画面主题逛片 · 随片库自然生长';
+    }
+    if (this.dailyMode === 'trope') {
+      return '随剧情拆解自然生长的高能桥段';
+    }
+    return s.subtitle.length > 0 ? s.subtitle : '每天固定一批推荐';
+  }
   /** 老缓存补拉统计只试一次，避免不支持该字段的服务端每次冷启动都被多打一次。 */
   private statsTried: boolean = false;
   /** 右滑进负一屏的触摸采样（只观测，不参与手势仲裁；-1 = 本次未起手）。 */
@@ -445,6 +934,7 @@ export struct HomeTab {
     // 2.8.2 P1 零割裂冷启：在建连完成之前先同步读一次本地首屏缓存，
     // 命中时首帧直接铺出真实分区 + 顶部玻璃骨架，未命中时维持 HomeGlassSkeleton 占位。
     this.hydrateBootCache();
+    this.loadFeaturedTropes();
     this.load();
     // 光晕：**1 秒硬延时**（2026-11-16 用户「不要管他加载多久了」）。
     // 之前挂在 `loading` 的 @Watch 上，但 `minus_glow` 这个偏好被"进过一次负一屏就自动关掉"
@@ -452,6 +942,10 @@ export struct HomeTab {
     setTimeout(() => {
       this.pulseGlowOnce();
     }, 1000);
+  }
+
+  aboutToDisappear(): void {
+    this.stopDeckTimer();
   }
 
   /** 同步读取跨内/外网通用的首屏快照，让冷启动首帧零转圈。 */
@@ -468,7 +962,8 @@ export struct HomeTab {
     }
     try {
       this.home = safeHome(JSON.parse(stale) as HomeData);
-      this.heroSkeleton = true;
+      this.syncHeroItems();
+      this.heroSkeleton = false;
       this.loading = false;
       this.refreshReasons();
       this.buildLibCards();
@@ -609,13 +1104,22 @@ export struct HomeTab {
    * 旧内容先留着，新数据到了直接替换 —— 既不闪，也不会看着像在刷新。
    */
   private async silentRefresh(): Promise<void> {
-    if (!Store.I.ready) {
+    if (!Store.I.ready || this.loadingInFlight) {
       return;
     }
+    const now: number = Date.now();
+    // 15 秒内频繁切页/返回不再反复重拉首页，防止 Hero 跳片与断图
+    if (now - this.lastSilentAt < 15000 || now - this.lastLoadAt < 6000) {
+      this.heroSkeleton = false;
+      return;
+    }
+    this.lastSilentAt = now;
     try {
       const text: string = await httpGet(
-        `${this.homeUrl(true)}`, Store.I.token);
+        `${this.homeUrl(false)}`, Store.I.token);
       this.home = safeHome(JSON.parse(text) as HomeData);
+      this.syncHeroItems();
+      this.heroSkeleton = false;
       cachePut(HOME_BOOT_CACHE_KEY, text, 86400000);
       this.syncCard();
       this.error = '';
@@ -623,8 +1127,15 @@ export struct HomeTab {
       this.refreshReasons();
       this.buildLibCards();
       this.buildSections();
+      // 离开超过 30 分钟回来才自然轮换一批；短时间点进详情再返回保持原位不跳动
+      if (Date.now() - this.deckRotatedAt >= 30 * 60 * 1000) {
+        this.deckSeed = ((this.deckSeed * 1664525 + 1013904223) >>> 0) % 999983 + 1;
+        this.deckRotatedAt = Date.now();
+      }
+      this.loadFeaturedTropes();
     } catch (err) {
       const e = err as BusinessError;
+      this.heroSkeleton = false;
       // 静默失败：留着旧内容，别因为换推荐失败就变成错误页
       console.info(`[amane] home silent: ${e.code} ${e.message}`);
     }
@@ -661,6 +1172,9 @@ export struct HomeTab {
       const text: string = await httpGet(
         `${this.homeUrl(true)}`, Store.I.token);
       this.home = safeHome(JSON.parse(text) as HomeData);
+      this.syncHeroItems();
+      this.heroSkeleton = false;
+      this.lastLoadAt = Date.now();
       cachePut(HOME_BOOT_CACHE_KEY, text, 86400000);
       this.syncCard();
       this.error = '';
@@ -668,8 +1182,13 @@ export struct HomeTab {
       this.refreshReasons();
       this.buildLibCards();
       this.buildSections();
+      // 用户主动下拉刷新：立即换一组新的画廊与桥段顺序
+      this.deckSeed = ((this.deckSeed * 1664525 + 1013904223) >>> 0) % 999983 + 1;
+      this.deckRotatedAt = Date.now();
+      this.loadFeaturedTropes();
     } catch (err) {
       const e = err as BusinessError;
+      this.heroSkeleton = false;
       console.error(`[amane] home pull: ${e.code} ${e.message}`);
       if (this.home.rows.length === 0) {
         this.error = '首页加载失败，下拉重试';
@@ -687,6 +1206,12 @@ export struct HomeTab {
       }
       return;
     }
+    const nowLoad: number = Date.now();
+    if (this.loadingInFlight || (nowLoad - this.lastLoadAt < 2500 && this.home.hero.length > 0)) {
+      return;
+    }
+    this.loadingInFlight = true;
+    this.lastLoadAt = nowLoad;
     this.error = '';
     const url: string = this.homeUrl(false);
     // 先用缓存把首页画出来（哪怕已过期）：来回切 tab 不用每次都看骨架屏
@@ -695,11 +1220,8 @@ export struct HomeTab {
       if (stale !== undefined) {
         try {
           this.home = safeHome(JSON.parse(stale) as HomeData);
-          // ★ 缓存首帧**不画顶部大图**（2026-11-16 用户反馈「先显示上次那部，然后硬跳成新的」）★
-          // 服务端 `build_hero` 每次 fresh 都重洗，缓存的那部与本次必然不同 ——
-          // 与其先画 A 再淡成 B（之前 260ms 压暗淡入，用户仍觉得"跳"），不如这一块先留骨架，
-          // 等 fresh 回来一次性画对的那部。行列表照旧用缓存铺，不闪整页。
-          this.heroSkeleton = true;
+          this.syncHeroItems();
+          this.heroSkeleton = false;
           this.syncCard();
           this.loading = false;
           this.refreshReasons();
@@ -711,16 +1233,13 @@ export struct HomeTab {
       }
     }
     try {
-      // 冷启动也不吃缓存：带 fresh=1 直接拿新的一批（推荐 / 横幅都要换）。
-      // 以前这里是 httpGetCached(..., 300000)，所以「重开 App 还是同一份」（2026-11-13 反馈）。
-      // 首屏仍然先用上面那段 cachedBody 铺出来，不闪骨架；网络回来再替换。
       const text: string = await httpGet(
         `${this.homeUrl(true)}`, Store.I.token);
       this.home = safeHome(JSON.parse(text) as HomeData);
+      this.syncHeroItems();
       // 留一份给下次冷启动"先画出来"用（含跨内/外网固定键，切网不断档）
       cachePut(url, text, 1800000);
       cachePut(HOME_BOOT_CACHE_KEY, text, 86400000);
-      // 真数据到了：顶部大图从骨架换成这一次的那部（首次挂载带淡入，见 HeroBanner）
       this.heroSkeleton = false;
       this.syncCard();
       this.loading = false;
@@ -730,13 +1249,14 @@ export struct HomeTab {
       if (this.home.rows.length === 0) {
         this.error = '首页加载失败，下拉重试';
       }
-      // 拉不到新数据就别让骨架一直挂着：退回缓存里那部（有总比空着强）
       this.heroSkeleton = false;
       this.loading = false;
     }
+    this.loadingInFlight = false;
     this.refreshReasons();
     this.buildLibCards();
     this.buildSections();
+    this.loadFeaturedTropes();
     this.warmHero();
     // 光晕由 aboutToAppear 的 1 秒硬延时触发，这里不再掺一脚
   }
@@ -871,13 +1391,8 @@ export struct HomeTab {
   private buildSections(): void {
     const avail: HomeSection[] = [];
     const keys: string[] = [];
-    if (BuildConfig.ENABLE_ACTORS) {
-      avail.push({
-        key: 'cast', kind: 'cast', title: '甄选', subtitle: '',
-        libraryId: 0, moreKind: '', items: []
-      });
-      keys.push('cast');
-    }
+    // 方案 A 首页精简：甄选已原生融入顶栏系统玻璃，剧照图鉴与剧情桥段并入「发现舱」单排 Tab，
+    // 首页压缩为 4 层：Hero → 继续观看 → 发现舱 → 媒体库总览/分览，一滑直达片库。
     if (this.home.continue.length > 0) {
       avail.push({
         key: 'continue', kind: 'continue', title: '继续观看', subtitle: '接着上次的进度',
@@ -885,7 +1400,8 @@ export struct HomeTab {
       });
       keys.push('continue');
     }
-    if (this.home.banners.length > 0 || this.home.recommend.length > 0) {
+    if (this.home.banners.length > 0 || this.home.recommend.length > 0 ||
+      (this.visualChannels.length > 0 && this.visualPoolReady) || this.featuredTropes.length > 0) {
       avail.push({
         key: 'banner', kind: 'banner', title: '每日推荐',
         subtitle: this.reasonOn ? this.reasonPack.headline : Reason.DEFAULT_SUBTITLE,
@@ -1054,20 +1570,48 @@ export struct HomeTab {
         PageTitle({ text: 'Amane', fs: 20 })
       }
       Blank()
-      // 搜索键（五十六改）：**与收藏/演员/标签完全同一颗** —— 42 见方、圆角 21、图标 18。
-      // 之前首页是 46/23/20，比例虽然一致，但用户要的「统一」是一个像素都别差。
-      GlassIcon({
-        icon: $r('app.media.ic_search'),
-        iconSize: 18,
-        boxW: 42,
-        boxH: 42,
-        radius: 21,
-        mat: true,
-        tint: '',
-        onTap: () => {
-          router.pushUrl({ url: 'pages/SearchPage' });
+      Row({ space: 8 }) {
+        // 「高级筛选」原生系统沉浸玻璃胶囊：与右侧搜索键完全同高 42vp / 圆角 21 / 真系统材质，无缝融入顶栏
+        if (BuildConfig.ENABLE_ACTORS) {
+          GlassBox({
+            radius: 21,
+            padH: 13,
+            padV: 0,
+            mat: true,
+            tint: '',
+            onTap: () => {
+              router.pushUrl({ url: 'ext/actors/CastFinderPage' });
+            }
+          }) {
+            Row({ space: 5 }) {
+              SymbolGlyph($r('sys.symbol.slider_horizontal_2'))
+                .fontSize(14)
+                .fontColor(['#FFFFFF'])
+              Text('高级筛选')
+                .fontSize(13)
+                .fontWeight(FontWeight.Medium)
+                .fontColor('#FFFFFF')
+                .textShadow({ radius: 8, color: '#80000000', offsetX: 0, offsetY: 1 })
+            }
+            .height(42)
+            .alignItems(VerticalAlign.Center)
+          }
         }
-      })
+        // 搜索键（五十六改）：**与收藏/演员/标签完全同一颗** —— 42 见方、圆角 21、图标 18。
+        GlassIcon({
+          icon: $r('app.media.ic_search'),
+          iconSize: 18,
+          boxW: 42,
+          boxH: 42,
+          radius: 21,
+          mat: true,
+          tint: '',
+          onTap: () => {
+            router.pushUrl({ url: 'pages/SearchPage' });
+          }
+        })
+      }
+      .alignItems(VerticalAlign.Center)
     }
     .width('100%')
     .height(46)
@@ -1127,7 +1671,7 @@ export struct HomeTab {
 
         Column({ space: 3 }) {
           Row({ space: 6 }) {
-            Text('甄选')
+            Text('高级筛选')
               .fontSize(15)
               .fontWeight(FontWeight.Bold)
               .fontColor(Theme.TEXT)
@@ -1182,6 +1726,31 @@ export struct HomeTab {
       }
     }
     return '';
+  }
+
+  private async loadFeaturedTropes(): Promise<void> {
+    if (!Store.I.ready) {
+      return;
+    }
+    try {
+      const list: PlotTagItem[] = await fetchPlotTags(true, 28, '');
+      this.allTropePool = list;
+      this.featuredTropes = this.pickWeightedTropes(list, 8);
+    } catch (e) {
+      // 静默忽略
+    }
+    try {
+      const raw: string = await httpGet(`${Store.I.user}/api/user/visual-channels`, Store.I.token);
+      const data = JSON.parse(raw) as HomeVisualChannelsResp;
+      if (Array.isArray(data.items)) {
+        this.allVisualPool = data.items;
+        this.visualChannels = this.pickWeightedVisuals(data.items, 8);
+      }
+      this.visualPoolReady = data.pool_ready === true;
+      this.buildSections();
+    } catch (e2) {
+      // 静默忽略
+    }
   }
 
   /** #5 每日推荐沉浸卡片入口：带上每部片的推荐理由一起送进卡片栈。 */
@@ -1300,7 +1869,7 @@ export struct HomeTab {
               HeroGlassSkeleton()
             } else {
               HeroBanner({
-                items: this.heroList(),
+                items: this.heroItems.length > 0 ? this.heroItems : this.heroList(),
                 onPlay: (item: MediaItem) => {
                   this.openPlayer(item);
                 },
@@ -1321,7 +1890,6 @@ export struct HomeTab {
 
           // 2.6.1.61：原来那行「刷一刷」入口删了 —— 挪到负一屏（首页左滑进入），
           // 首页只保留最左侧那条会闪几次的光晕做提示（见 build() 里 GlowHint）。
-
 
           // 行的顺序与显隐来自「设置 → 首页内容」（2.5.2）：这里按 sections 铺，
           // 每行内部版式与原来完全一致，只是改由数据驱动。顶部大图固定在最上面。
@@ -1346,30 +1914,245 @@ export struct HomeTab {
                   }
                 })
               } else if (s.kind === 'banner') {
-                // 每日推荐用高清横幅：优先用服务端校验过的真横图（带真实比例），
-                // 没有时才退回推荐列表（按 16:9 裁切）。
-                BannerRow({
-                  title: s.title,
-                  subtitle: s.subtitle,
-                  items: s.items,
-                  // 每张卡自己的理由（2.6.1.36）：贴在各自海报下方，和片对得上号
-                  lines: this.reasonOn ? this.reasonPack.lines : [],
-                  whyLabel: this.reasonOn ? '推荐理由' : '',
-                  onWhy: () => {
-                    router.pushUrl({ url: 'pages/ReasonsPage' });
-                  },
-                  swipeLabel: '快选',
-                  onSwipe: () => {
-                    this.openDailySwipe(s);
-                  },
-                  onTap: (item: MediaItem) => {
-                    this.openDetail(item);
-                  },
-                  // 「全部」= 今天这批推荐的全部理由（原来是跳到全部影片，语义不对）
-                  onMore: () => {
-                    router.pushUrl({ url: 'pages/ReasonsPage' });
+                // 方案 A「发现舱」一镜到底版：弹簧滑动玻璃分段轨 + 方向性平移缩放淡入 + 双缓冲渐隐倒影卡
+                Column({ space: 8 }) {
+                  Column({ space: 5 }) {
+                    Row() {
+                      // 左侧：暗色液态玻璃分段轨道 + 弹簧滑动选态胶囊
+                      Stack({ alignContent: Alignment.Start }) {
+                        // 弹簧滑块
+                        Column()
+                          .width(this.pillW)
+                          .height(30)
+                          .borderRadius(14)
+                          .backgroundColor(Theme.accentAlpha(0.34))
+                          .border({ width: 0.65, color: Theme.inkAlpha(0.56) })
+                          .shadow({ radius: 8, color: Theme.accentAlpha(0.28), offsetY: 1 })
+                          .position({ x: this.pillX, y: 0 })
+
+                        Row({ space: 2 }) {
+                          Text('每日推荐')
+                            .fontSize(12.5)
+                            .fontWeight(this.dailyMode === 'film' ? FontWeight.Bold : FontWeight.Medium)
+                            .fontColor(this.dailyMode === 'film' ? '#FFFFFF' : '#9EFFFFFF')
+                            .height(30)
+                            .padding({ left: 12, right: 12 })
+                            .textAlign(TextAlign.Center)
+                            .onAreaChange((_old: Area, area: Area) => {
+                              this.recordDeckTab('film', area);
+                            })
+                            .onClick(() => { this.switchDailyMode('film'); })
+
+                          if (this.visualChannels.length > 0 && this.visualPoolReady) {
+                            Text('画廊')
+                              .fontSize(12.5)
+                              .fontWeight(this.dailyMode === 'visual' ? FontWeight.Bold : FontWeight.Medium)
+                              .fontColor(this.dailyMode === 'visual' ? '#FFFFFF' : '#9EFFFFFF')
+                              .height(30)
+                              .padding({ left: 14, right: 14 })
+                              .textAlign(TextAlign.Center)
+                              .onAreaChange((_old: Area, area: Area) => {
+                                this.recordDeckTab('visual', area);
+                              })
+                              .onClick(() => { this.switchDailyMode('visual'); })
+                          }
+
+                          if (this.featuredTropes.length > 0) {
+                            Text('剧情桥段')
+                              .fontSize(12.5)
+                              .fontWeight(this.dailyMode === 'trope' ? FontWeight.Bold : FontWeight.Medium)
+                              .fontColor(this.dailyMode === 'trope' ? '#FFFFFF' : '#9EFFFFFF')
+                              .height(30)
+                              .padding({ left: 12, right: 12 })
+                              .textAlign(TextAlign.Center)
+                              .onAreaChange((_old: Area, area: Area) => {
+                                this.recordDeckTab('trope', area);
+                              })
+                              .onClick(() => { this.switchDailyMode('trope'); })
+                          }
+                        }
+                      }
+                      .padding(3)
+                      .backgroundBlurStyle(BlurStyle.COMPONENT_THICK)
+                      .backgroundColor('#14FFFFFF')
+                      .border({ width: 0.5, color: '#24FFFFFF' })
+                      .borderRadius(17)
+
+                      Blank()
+
+                      // 右侧轻量化上下文动作
+                      if (this.dailyMode === 'film') {
+                        Row({ space: 8 }) {
+                          if (s.items.length > 0) {
+                            Row({ space: 3 }) {
+                              SymbolGlyph($r('sys.symbol.rectangle_stack'))
+                                .fontSize(10.5)
+                                .fontColor([Theme.ACCENT_INK])
+                              Text('快选')
+                                .fontSize(11)
+                                .fontWeight(FontWeight.Medium)
+                                .fontColor(Theme.ACCENT_INK)
+                            }
+                            .padding({ left: 9, right: 9, top: 4.5, bottom: 4.5 })
+                            .backgroundColor(Theme.accentAlpha(0.16))
+                            .border({ width: 0.5, color: Theme.inkAlpha(0.36) })
+                            .borderRadius(12)
+                            .onClick(() => {
+                              this.openDailySwipe(s);
+                            })
+                          }
+                          Text(this.reasonOn ? '理由 ›' : '全部 ›')
+                            .fontSize(11.5)
+                            .fontColor(Theme.TEXT_DIM)
+                            .onClick(() => {
+                              router.pushUrl({ url: 'pages/ReasonsPage' });
+                            })
+                        }
+                        .alignItems(VerticalAlign.Center)
+                      } else if (this.dailyMode === 'visual') {
+                        Row({ space: 10 }) {
+                          if (this.allVisualPool.length > 8) {
+                            SymbolGlyph($r('sys.symbol.arrow_clockwise'))
+                              .fontSize(13)
+                              .fontColor([Theme.TEXT_DIM])
+                              .padding(4)
+                              .onClick(() => {
+                                this.rotateDeckSeed(true);
+                              })
+                          }
+                          Text('全部画廊 ›')
+                            .fontSize(11.5)
+                            .fontColor(Theme.ACCENT_INK)
+                            .onClick(() => {
+                              router.pushUrl({ url: 'pages/VisualChannelsPage' });
+                            })
+                        }
+                        .alignItems(VerticalAlign.Center)
+                      } else if (this.dailyMode === 'trope') {
+                        Row({ space: 10 }) {
+                          if (this.allTropePool.length > 8) {
+                            SymbolGlyph($r('sys.symbol.arrow_clockwise'))
+                              .fontSize(13)
+                              .fontColor([Theme.TEXT_DIM])
+                              .padding(4)
+                              .onClick(() => {
+                                this.rotateDeckSeed(true);
+                              })
+                          }
+                          Text('全部桥段 ›')
+                            .fontSize(11.5)
+                            .fontColor(Theme.ACCENT_INK)
+                            .onClick(() => {
+                              router.pushUrl({ url: 'pages/PlotTagPage' });
+                            })
+                        }
+                        .alignItems(VerticalAlign.Center)
+                      }
+                    }
+                    .width('100%')
+                    .alignItems(VerticalAlign.Center)
+
+                    Text(this.discoverySubline(s))
+                      .fontSize(11)
+                      .fontColor(Theme.TEXT_FAINT)
+                      .maxLines(1)
+                      .textOverflow({ overflow: TextOverflow.Ellipsis })
+                      .width('100%')
                   }
-                })
+                  .width('100%')
+                  .padding({ left: Theme.PAGE_PAD, right: Theme.PAGE_PAD, top: 2 })
+
+                  Column() {
+                    if (this.dailyMode === 'visual' && this.visualChannels.length > 0 && this.visualPoolReady) {
+                      Scroll() {
+                        Row({ space: 12 }) {
+                          ForEach(this.visualChannels, (vc: HomeVisualChannel, idx: number) => {
+                            DeckReflectCard({
+                              cardW: 214,
+                              title: vc.name,
+                              badge: '',
+                              subline: '',
+                              covers: vc.covers !== undefined ? vc.covers : [],
+                              fallbackCover: vc.cover,
+                              tick: this.deckTick,
+                              stagger: idx,
+                              onTap: () => {
+                                const vp: VisualNavParams = { channelId: vc.id };
+                                router.pushUrl({ url: 'pages/VisualChannelsPage', params: vp });
+                              }
+                            })
+                          }, (vc: HomeVisualChannel) => `hvc-${vc.id}`)
+                        }
+                        .padding({ left: Theme.PAGE_PAD, right: Theme.PAGE_PAD, bottom: 6 })
+                      }
+                      .scrollable(ScrollDirection.Horizontal)
+                      .scrollBar(BarState.Off)
+                      .width('100%')
+                      .onTouch((ev: TouchEvent) => {
+                        if (ev.type === TouchType.Down || ev.type === TouchType.Move) {
+                          AppStorage.setOrCreate<number>('rowTouchAt', Date.now());
+                        }
+                      })
+                    } else if (this.dailyMode === 'trope' && this.featuredTropes.length > 0) {
+                      Scroll() {
+                        Row({ space: 12 }) {
+                          ForEach(this.featuredTropes, (t: PlotTagItem, idx: number) => {
+                            DeckReflectCard({
+                              cardW: 232,
+                              title: `# ${t.name}`,
+                              badge: `${t.count || 0} 部`,
+                              subline: (t.hook_quote !== undefined && t.hook_quote.length > 0) ? `“${t.hook_quote}”` : '',
+                              covers: t.covers !== undefined ? t.covers : [],
+                              fallbackCover: t.cover !== undefined ? t.cover : '',
+                              tick: this.deckTick,
+                              stagger: idx,
+                              onTap: () => {
+                                const pp: PlotTagPageParams = { tagId: t.id, tagName: t.name };
+                                router.pushUrl({ url: 'pages/PlotTagPage', params: pp });
+                              }
+                            })
+                          }, (t: PlotTagItem) => `htrope-${t.id}`)
+                        }
+                        .padding({ left: Theme.PAGE_PAD, right: Theme.PAGE_PAD, bottom: 6 })
+                      }
+                      .scrollable(ScrollDirection.Horizontal)
+                      .scrollBar(BarState.Off)
+                      .width('100%')
+                      .onTouch((ev: TouchEvent) => {
+                        if (ev.type === TouchType.Down || ev.type === TouchType.Move) {
+                          AppStorage.setOrCreate<number>('rowTouchAt', Date.now());
+                        }
+                      })
+                    } else {
+                      BannerRow({
+                        hideHeader: true,
+                        title: s.title,
+                        subtitle: s.subtitle,
+                        items: s.items,
+                        lines: this.reasonOn ? this.reasonPack.lines : [],
+                        whyLabel: this.reasonOn ? '推荐理由' : '',
+                        onWhy: () => {
+                          router.pushUrl({ url: 'pages/ReasonsPage' });
+                        },
+                        swipeLabel: '快选',
+                        onSwipe: () => {
+                          this.openDailySwipe(s);
+                        },
+                        onTap: (item: MediaItem) => {
+                          this.openDetail(item);
+                        },
+                        onMore: () => {
+                          router.pushUrl({ url: 'pages/ReasonsPage' });
+                        }
+                      })
+                    }
+                  }
+                  .width('100%')
+                  .opacity(this.deckAlpha)
+                  .translate({ x: this.deckOffsetX, y: 0 })
+                  .scale({ x: this.deckScale, y: this.deckScale })
+                }
+                .width('100%')
               } else {
                 MediaRow({
                   title: s.title,

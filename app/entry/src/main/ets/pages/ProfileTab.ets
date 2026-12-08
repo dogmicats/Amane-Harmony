@@ -8,6 +8,7 @@ import { StatsInfo } from '../common/Types';
 import { BuildConfig } from '../common/BuildConfig';
 import { UpdateWatch } from '../common/UpdateWatch';
 import { NavBarWatch } from '../common/NavBarWatch';
+import { fetchAiConfig } from '../common/ChaptersApi';
 import { GlassBox, PageTitle } from '../view/GlassKit';
 import { SettingsAmbientGlow, SettingsChevron, SettingsIconTile, SettingsRowDivider } from '../view/SettingsKit';
 
@@ -27,6 +28,11 @@ export struct ProfileTab {
   @StorageProp('update_dot_server') dotServer: boolean = false;
   @StorageProp('update_ver_client') verClient: string = '';
   @StorageProp('update_ver_server') verServer: string = '';
+  /** AI API 全局实时配置状态（由 ChaptersApi.syncAiStatusStorage 写入，从配置页返回立即刷新）。 */
+  @StorageProp('amaneAiKnown') aiKnown: boolean = false;
+  @StorageProp('amaneAiConfigured') aiConfigured: boolean = false;
+  @StorageProp('amaneAiPaused') aiPaused: boolean = false;
+  @StorageProp('amaneAiModel') aiModel: string = '';
   /** 导航栈（五十七改）：整页套 Navigation 只为拿到标题栏这个材质落点。 */
   private navStack: NavPathStack = new NavPathStack();
   private sc: Scroller = new Scroller();
@@ -66,6 +72,7 @@ export struct ProfileTab {
 
   private async load(): Promise<void> {
     this.serverHost = Store.I.amane.replace('http://', '').replace('https://', '');
+    fetchAiConfig().catch(() => {});
     try {
       const text: string = await httpGet(`${Store.I.user}/api/user/stats`, Store.I.token);
       this.stats = JSON.parse(text) as StatsInfo;
@@ -73,6 +80,29 @@ export struct ProfileTab {
       const e = err as BusinessError;
       console.error(`[amane] stats: ${e.code} ${e.message}`);
     }
+  }
+
+  private aiRowDesc(): string {
+    if (!this.aiKnown) {
+      return '配置大模型 API，解锁 AI 搜片与剧情拆解';
+    }
+    if (this.aiConfigured) {
+      if (this.aiPaused) {
+        return `已配置 ${this.aiModel.length > 0 ? this.aiModel : 'LLM'} · 当前处于暂停状态`;
+      }
+      return this.aiModel.length > 0 ? `已连接 · ${this.aiModel}` : '已连接 · AI 搜片与剧情拆解就绪';
+    }
+    return '未配置将使用基础搜索 · 配置 API 开启 AI 搜片';
+  }
+
+  private aiRowBadge(): string {
+    if (!this.aiKnown) {
+      return '';
+    }
+    if (this.aiConfigured) {
+      return this.aiPaused ? '已暂停' : '已配置';
+    }
+    return '未配置';
   }
 
   /** 顶部私人影院身份卡：应用图标 + 连接状态 + 版本胶囊。 */
@@ -353,11 +383,21 @@ export struct ProfileTab {
             }
             .width('100%')
 
-            // 统一分组黑曜石卡：4 大主入口齐聚一张卡
+            // 统一分组黑曜石卡：主入口齐聚一张卡
             Column() {
               this.GroupRow($r('sys.symbol.square_grid_2x2'), '我的内容', '收藏、统计、夯到拉、评价与截帧', '', () => {
                 router.pushUrl({ url: 'pages/MyContentPage' });
               })
+              SettingsRowDivider()
+              this.GroupRow(
+                $r('sys.symbol.wand_and_stars'),
+                'AI 接口配置',
+                this.aiRowDesc(),
+                this.aiRowBadge(),
+                () => {
+                  router.pushUrl({ url: 'pages/AiApiConfigPage' });
+                }
+              )
               SettingsRowDivider()
               this.GroupRow($r('sys.symbol.doc_text'), '网页管理', '刮削、入库与任务队列', '', () => {
                 router.pushUrl({ url: 'pages/WebPage' });

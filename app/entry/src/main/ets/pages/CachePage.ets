@@ -348,11 +348,25 @@ struct CachePage {
     return 0;
   }
 
+  private aiKindsUsedMb(): number {
+    let sum: number = 0;
+    for (let i = 0; i < this.serverKinds.length; i++) {
+      const k: ServerKind = this.serverKinds[i];
+      if (k.key === 'models' || k.key === 'vision_outputs'
+        || k.key === 'chapter_thumbs' || k.key === 'portraits' || k.key === 'subtitles') {
+        sum += k.used_mb;
+      }
+    }
+    return sum;
+  }
+
   private otherKindsUsedMb(): number {
     let sum: number = 0;
     for (let i = 0; i < this.serverKinds.length; i++) {
       const k: ServerKind = this.serverKinds[i];
-      if (k.key !== 'play' && k.key !== 'frames') {
+      if (k.key !== 'play' && k.key !== 'frames'
+        && k.key !== 'models' && k.key !== 'vision_outputs'
+        && k.key !== 'chapter_thumbs' && k.key !== 'portraits' && k.key !== 'subtitles') {
         sum += k.used_mb;
       }
     }
@@ -383,8 +397,17 @@ struct CachePage {
     if (key === 'play') {
       return $r('sys.symbol.play_circle');
     }
-    if (key === 'frames') {
+    if (key === 'models') {
+      return $r('sys.symbol.wand_and_stars');
+    }
+    if (key === 'img' || key === 'portraits' || key === 'photos') {
+      return $r('sys.symbol.picture');
+    }
+    if (key === 'frames' || key === 'chapter_thumbs' || key === 'vision_outputs') {
       return $r('sys.symbol.layer');
+    }
+    if (key === 'subtitles') {
+      return $r('sys.symbol.doc_text');
     }
     return $r('sys.symbol.externaldrive');
   }
@@ -434,7 +457,7 @@ struct CachePage {
       .width('100%')
       .alignItems(VerticalAlign.Bottom)
 
-      // 三段堆积存储条（播放缓存 / 预览与刷一刷 / 其他）
+      // 四段堆积存储条（播放缓存 / AI 模型与衍生缓存 / 预览与刷一刷 / 其他）
       Row({ space: 2 }) {
         if (this.kindUsedMb('play') > 0) {
           Column()
@@ -442,6 +465,13 @@ struct CachePage {
             .height(8)
             .borderRadius(4)
             .linearGradient(Theme.ctaGradient())
+        }
+        if (this.aiKindsUsedMb() > 0) {
+          Column()
+            .width(this.stackPct(this.aiKindsUsedMb()))
+            .height(8)
+            .borderRadius(4)
+            .backgroundColor('#6EE7B7')
         }
         if (this.kindUsedMb('frames') > 0) {
           Column()
@@ -464,13 +494,22 @@ struct CachePage {
       .borderRadius(4)
       .clip(true)
 
-      Row({ space: 12 }) {
+      Flex({ wrap: FlexWrap.Wrap }) {
         Row({ space: 5 }) {
           Row().width(7).height(7).borderRadius(3.5).backgroundColor(Theme.ACCENT2)
           Text(`播放 ${this.humanMb(this.kindUsedMb('play'))}`)
             .fontSize(10.5)
             .fontColor(Theme.TEXT_DIM)
             .fontFeature('"tnum" 1')
+        }.margin({ right: 12, bottom: 4 })
+        if (this.aiKindsUsedMb() > 0) {
+          Row({ space: 5 }) {
+            Row().width(7).height(7).borderRadius(3.5).backgroundColor('#6EE7B7')
+            Text(`AI与视觉 ${this.humanMb(this.aiKindsUsedMb())}`)
+              .fontSize(10.5)
+              .fontColor(Theme.TEXT_DIM)
+              .fontFeature('"tnum" 1')
+          }.margin({ right: 12, bottom: 4 })
         }
         Row({ space: 5 }) {
           Row().width(7).height(7).borderRadius(3.5).backgroundColor('#F4C97E')
@@ -478,7 +517,7 @@ struct CachePage {
             .fontSize(10.5)
             .fontColor(Theme.TEXT_DIM)
             .fontFeature('"tnum" 1')
-        }
+        }.margin({ right: 12, bottom: 4 })
         if (this.otherKindsUsedMb() > 0) {
           Row({ space: 5 }) {
             Row().width(7).height(7).borderRadius(3.5).backgroundColor('#9E96C8')
@@ -486,7 +525,7 @@ struct CachePage {
               .fontSize(10.5)
               .fontColor(Theme.TEXT_DIM)
               .fontFeature('"tnum" 1')
-          }
+          }.margin({ right: 12, bottom: 4 })
         }
       }
       .width('100%')
@@ -652,6 +691,35 @@ struct CachePage {
                   .onClick(() => {
                     this.toggleClean(k);
                   })
+              } else if (k.key === 'models' || k.key === 'vision_outputs') {
+                Text(k.desc)
+                  .fontSize(10.5)
+                  .fontColor(Theme.TEXT_FAINT)
+                  .maxLines(2)
+                  .textOverflow({ overflow: TextOverflow.Ellipsis })
+                  .layoutWeight(1)
+                Row({ space: 3 }) {
+                  Text(k.key === 'models' ? (k.used_mb > 0 ? '下载/卸载' : '去下载') : '去预热')
+                    .fontSize(11.5)
+                    .fontWeight(FontWeight.Medium)
+                    .fontColor(Theme.ACCENT_INK)
+                  SettingsChevron({ glyphSize: 11 })
+                }
+                .onClick(() => {
+                  router.pushUrl({ url: 'pages/SettingsAiPage', params: { focus: 'vision' } });
+                })
+                if (k.used_mb > 0 || k.files > 0) {
+                  Text(k.key === 'models' ? '卸载' : '清空')
+                    .fontSize(11)
+                    .fontColor(Theme.DANGER)
+                    .padding({ left: 10, right: 10, top: 5, bottom: 5 })
+                    .backgroundColor(Theme.alphaOf(Theme.DANGER, 0.14))
+                    .border({ width: 0.5, color: Theme.alphaOf(Theme.DANGER, 0.34) })
+                    .borderRadius(Theme.R_PILL)
+                    .onClick(() => {
+                      this.toggleClean(k);
+                    })
+                }
               } else {
                 Row({ space: 5 }) {
                   SymbolGlyph($r('sys.symbol.gearshape'))
@@ -779,7 +847,11 @@ struct CachePage {
                 .borderRadius(12)
               } else {
                 Row({ space: 8 }) {
-                  Text('只清缓存，不动收藏与进度')
+                  Text(k.key === 'models'
+                    ? '卸载模型权重后自动退回轻量 64d，保留剧照产出与用户数据，随时可重下'
+                    : (k.key === 'vision_outputs'
+                      ? '清空语义剧照向量并压缩回收数据库空间，保留模型权重，可随时重新预热'
+                      : '只清缓存，不动收藏、章节与进度'))
                     .fontSize(10.5)
                     .fontColor(Theme.TEXT_FAINT)
                     .layoutWeight(1)
@@ -788,7 +860,7 @@ struct CachePage {
                     .fontColor(Theme.TEXT_DIM)
                     .padding({ left: 8, right: 8, top: 5, bottom: 5 })
                     .onClick(() => { this.cleanConfirm = ''; })
-                  Text('确认清理')
+                  Text(k.key === 'models' ? '确认卸载' : '确认清理')
                     .fontSize(11)
                     .fontWeight(FontWeight.Medium)
                     .fontColor(Theme.ON_ACCENT)

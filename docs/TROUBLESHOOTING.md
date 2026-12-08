@@ -13,6 +13,10 @@
 | 字幕扫描卡住 | 确认没有改成递归遍历；FUSE / 云盘挂载上 `os.walk` 会卡死。 |
 | Docker Desktop 上连不上 Amane | 不要用 `network_mode: host`；用同一 network + 服务名，并把 `AMANE_BASE` 写成 `http://amane:8000`。 |
 | 装不上 HAP | 装进手机的必须是已签名包：用 DevEco 自动签名、自己的签名工具链，或 Hokit / 小白调试助手等侧载（测载）工具完成本地调试签名；见 [BUILD_HAP.md](BUILD_HAP.md)。 |
+| 升到 3.0 后氛围光 / 视觉画廊 / 章节抽帧不可用 | 多半是只走了 App 内热更新、未重建 3.0 Docker 镜像，容器缺 `ffmpeg / pillow / numpy / onnxruntime`。按 [UPGRADE.md](UPGRADE.md) 重建一次镜像或拉 `ghcr.io/dogmicats/amane-user:3.0.0`（纯 Python 跑 `pip install -r server/requirements.txt`）。 |
+| SigLIP 2 提示内存不足或下载慢 | 机器内存 `< 2.8 GB` 时自动退回 64d 轻量视觉特征（不强制下载）；模型约 430–765 MB，优先走 `hf-mirror.com` 失败自动切 `huggingface.co`。可在「设置 → 空间管理」独立卸载模型或清空向量产出。 |
+| 演员发售雷达同步全部超时 | 服务端网络直连外站受限；到「设置 → AI 与智能分析」底部填 `radar_proxy`（如 `http://127.0.0.1:7890`），手动点「同步」会自动重置节点冷却。 |
+| 剧情拆解显示「已暂停」或达到上限 | 触发了 7 道费用熔断保护（日上限默认 20 部 / 20 万 token，或遇到 401/402/403 / 连续 3 次报错）；到「我的 → AI 接口配置」检查余额/Key 后，在「设置 → AI 与智能分析」顶部恢复运行。 |
 
 ## 拿日志
 

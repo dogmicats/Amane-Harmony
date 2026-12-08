@@ -21,6 +21,7 @@ import { GlowOrb, ParticleField, setFxLow } from '../view/Fx';
 import { Motion, HOME_BOOT_CACHE_KEY } from '../common/Motion';
 import { SwipeSession } from '../common/SwipeSession';
 import { cacheReadStale } from '../common/PageCache';
+import { fetchAiConfig } from '../common/ChaptersApi';
 
 @Entry
 @Component
@@ -129,6 +130,8 @@ struct Index {
   private win: window.Window | undefined = undefined;
   /** 每次页面重新可见 +1；负一屏据此重绑 surface（从详情页回来画面不冻）。 */
   @State resumeTick: number = 0;
+  /** 每次主页面不可见（切后台/进二级页）+1；负一屏据此立即暂停播放。 */
+  @State pauseTick: number = 0;
   // 「我的」永远固定在最后：扩展开关会把前面的 Tab 数量改掉，
   // 用写死的 index 判断会把「我的」和 extension Tab 混在一起。
   private readonly actorIndex: number = 3;
@@ -277,6 +280,8 @@ struct Index {
       // **必须放在 connect() 之后**：`Store.I.ready` 要等 loadConfig 回来才为 true，
       // 提前调会直接空跑（`prefetchShorts` 见 !ready 就返回）。
       prefetchShorts();
+      // 静默预探大模型 API 配置状态，确保首次打开搜索页/我的页首帧即知是否启用 AI 搜索
+      fetchAiConfig().catch(() => {});
       // 连接就绪后静默回传上次的崩溃栈；失败会保留本地文件，不影响启动
       const ctx = getContext(this) as common.UIAbilityContext;
       uploadCrashLog(ctx).catch(() => {});
@@ -321,10 +326,13 @@ struct Index {
     this.applyPowerBudget();
     // 从播放页 / 详情页返回：首页的「继续观看」和收藏状态可能变了
     if (!this.booting && !this.connecting && this.failMsg.length === 0) {
-      this.homeRefresh++;
-      // 从详情页 / 播放页回来：推荐也换一批（只在首页时才做，免得在别的 tab 空跑）
+      // 从详情页 / 播放页返回：仅在首页且未冷却时触发一次静默轻量刷新（不双发 homeRefresh + homeResume）
       if (this.currentTab === 0) {
-        this.homeResume++;
+        if (Store.I.coverDirty || Store.I.itemRemoved) {
+          this.homeRefresh++;
+        } else {
+          this.homeResume++;
+        }
       }
       this.favRefresh++;
       // 详情页把本地文件夹删了：媒体库 / 搜索里那张卡要跟着消失
@@ -354,6 +362,9 @@ struct Index {
   onPageHide(): void {
     this.stopPressGlowTimer();
     setFxLow(true);
+    if (this.minusOpen) {
+      this.pauseTick++;
+    }
     // 进二级页面：关掉真全屏（那些页面的标题栏没有让位状态栏的逻辑）
     this.applyFullScreen(false);
   }
@@ -749,8 +760,7 @@ struct Index {
       // 换 tab 一律把底栏放出来：新页面的滚动位置是新的，留着收起会显得「导航不见了」
       NavBarWatch.reset();
       if (index === 0) {
-        this.homeRefresh++;
-        // 每次切回首页都换一批推荐（静默替换，不闪骨架）
+        // 切回首页仅触发轻量静默同步（带节流），不再同时双发 homeRefresh + homeResume 重洗 Hero
         this.homeResume++;
       } else if (index === 1) {
         this.libRefresh++;
@@ -1003,6 +1013,7 @@ struct Index {
     Column() {
       ShortsView({
         resumeTick: this.resumeTick,
+        pauseTick: this.pauseTick,
         onClose: () => {
           AppStorage.setOrCreate<string>('minusCmd', 'close');
         }

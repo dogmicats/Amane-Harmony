@@ -1,6 +1,6 @@
 import { curves, router } from '@kit.ArkUI';
 import { BusinessError } from '@kit.BasicServicesKit';
-import { httpGetCached, cachedBody } from '../common/Http';
+import { httpGet, httpGetCached, cachedBody } from '../common/Http';
 import { Store } from '../common/Store';
 import { Theme } from '../common/Theme';
 import { NavBarWatch } from '../common/NavBarWatch';
@@ -83,6 +83,8 @@ export struct BrowseGrid {
   @Prop @Watch('onExternalChange') refreshKey: number = 0;
   /** 外部（媒体库顶栏）点「快选」时自增触发卡片选片模式。 */
   @Prop @Watch('onSwipeSignal') swipeSignal: number = 0;
+  @Prop @Watch('onMultiSignal') multiSignal: number = 0;
+  onMultiChange?: (on: boolean) => void;
   /** 从详情页点「N 岁」进来时预置的年龄分桶；空串=不预置。 */
   @Prop initialAgeBand: string = '';
   /** 预置排序键（如 cast_age）；空串=默认最近更新。 */
@@ -188,6 +190,10 @@ export struct BrowseGrid {
   /** 出演年龄看哪个性别：female（默认）/ male。全局偏好，与详情页、搜索页共用。 */
   @State fAgeGender: string = 'female';
   @State fState: string = '';
+  @State triageReady: boolean = false;
+  @State multiSelect: boolean = false;
+  @State selectedIds: number[] = [];
+  @State batchToast: string = '';
   @State fMyRating: string = '';
   @State fCollection: string = '';
   /** 收藏夹筛选的选项是用户自创的，运行时从服务端拉。 */
@@ -224,8 +230,79 @@ export struct BrowseGrid {
   }
 
   onExternalChange(): void {
+    if (!this.isTriageScope()) {
+      if (this.multiSelect) {
+        this.setMultiSelect(false);
+      }
+    }
     this.loadCollections();
     this.reload();
+  }
+
+  private isTriageScope(): boolean {
+    return false;
+  }
+
+  private setMultiSelect(on: boolean): void {
+    this.multiSelect = on;
+    if (!on) {
+      this.selectedIds = [];
+    }
+    if (this.onMultiChange !== undefined) {
+      this.onMultiChange(on);
+    }
+  }
+
+  onMultiSignal(): void {
+    if (this.multiSignal > 0 && this.isTriageScope()) {
+      this.setMultiSelect(!this.multiSelect);
+    }
+  }
+
+  private isSelected(id: number): boolean {
+    return this.selectedIds.indexOf(id) >= 0;
+  }
+
+  private toggleSelected(id: number): void {
+    const idx: number = this.selectedIds.indexOf(id);
+    const next: number[] = this.selectedIds.slice();
+    if (idx >= 0) {
+      next.splice(idx, 1);
+    } else {
+      next.push(id);
+    }
+    this.selectedIds = next;
+  }
+
+  private enterMultiWith(id: number): void {
+    if (!this.isTriageScope()) {
+      return;
+    }
+    if (!this.multiSelect) {
+      this.setMultiSelect(true);
+    }
+    if (!this.isSelected(id)) {
+      const next: number[] = this.selectedIds.slice();
+      next.push(id);
+      this.selectedIds = next;
+    }
+  }
+
+  private selectAllLoaded(): void {
+    const next: number[] = [];
+    for (let i = 0; i < this.items.length; i++) {
+      next.push(this.items[i].id);
+    }
+    this.selectedIds = next;
+  }
+
+  private showBatchToast(msg: string): void {
+    this.batchToast = msg;
+    setTimeout(() => {
+      if (this.batchToast === msg) {
+        this.batchToast = '';
+      }
+    }, 2200);
   }
 
   /**
@@ -452,7 +529,7 @@ export struct BrowseGrid {
     this.error = '';
     this.loading = true;
     try {
-      await this.load(0, false);
+      await this.load(0, false, true);
     } finally {
       this.pulling = false;
     }
@@ -473,11 +550,14 @@ export struct BrowseGrid {
     this.onHeadPosters(out);
   }
 
-  private async load(offset: number, append: boolean): Promise<void> {
+  private async load(offset: number, append: boolean, fresh: boolean = false): Promise<void> {
     try {
       // 带缓存：命中就立刻返回（同时也把这次结果写进磁盘，下次进来先铺这份）。
-      // TTL 压到 2 分钟 —— 媒体库要看新入库的片，不能像首页那样放 5 分钟。
-      const text: string = await httpGetCached(this.buildUrl(offset), Store.I.token, 120000);
+      // TTL 压到 2 分钟；下拉刷新或批量操作后传 fresh=true 直连服务端拿最新角标/状态。
+      const url: string = this.buildUrl(offset);
+      const text: string = fresh
+        ? await httpGet(url, Store.I.token)
+        : await httpGetCached(url, Store.I.token, 120000);
       const result: BrowseResult = JSON.parse(text) as BrowseResult;
       const list: MediaItem[] = safeItems(result.items);
       this.items = append ? this.items.concat(list) : list;
@@ -667,14 +747,44 @@ export struct BrowseGrid {
    */
   @Builder
   Cell(item: MediaItem) {
-    PosterCard({
-      item: item,
-      fluid: true,
-      showDate: true,
-      onTap: () => {
-        this.openDetail(item);
+    Stack({ alignContent: Alignment.TopEnd }) {
+      PosterCard({
+        item: item,
+        fluid: true,
+        showDate: true,
+        onTap: () => {
+          if (this.multiSelect && this.isTriageScope()) {
+            this.toggleSelected(item.id);
+          } else {
+            this.openDetail(item);
+          }
+        }
+      })
+
+      if (this.multiSelect && this.isTriageScope()) {
+        Stack({ alignContent: Alignment.Center }) {
+          if (this.isSelected(item.id)) {
+            SymbolGlyph($r('sys.symbol.checkmark'))
+              .fontSize(12)
+              .fontColor([Theme.ON_ACCENT])
+          }
+        }
+        .width(24)
+        .height(24)
+        .borderRadius(12)
+        .backgroundColor(this.isSelected(item.id) ? Theme.ACCENT : '#99000000')
+        .border({ width: 1.25, color: this.isSelected(item.id) ? '#FFFFFFFF' : '#AAFFFFFF' })
+        .margin({ top: 6, right: 6 })
+        .hitTestBehavior(HitTestMode.None)
       }
-    })
+    }
+    .width('100%')
+    .gesture(
+      LongPressGesture({ repeat: false, duration: 380 })
+        .onAction(() => {
+          this.enterMultiWith(item.id);
+        })
+    )
   }
 
   /** 排序项按当前性别换标签（出演年龄 → 女优年龄 / 男优年龄），抽屉与工具条同一口径。 */
@@ -910,7 +1020,7 @@ export struct BrowseGrid {
               GridItem() {
                 this.Cell(item)
               }
-            }, (item: MediaItem) => `m-${item.id}`)
+            }, (item: MediaItem) => `m-${item.id}${this.multiSelect ? (this.isSelected(item.id) ? '-s1' : '-s0') : ''}`)
 
             if (this.items.length < this.total) {
               GridItem() {
@@ -1029,6 +1139,21 @@ export struct BrowseGrid {
         if (this.showFilter) {
           this.FilterSheet()
         }
+      }
+
+
+      if (this.batchToast.length > 0) {
+        Text(this.batchToast)
+          .fontSize(12)
+          .fontWeight(FontWeight.Medium)
+          .fontColor('#FFFFFF')
+          .padding({ left: 16, right: 16, top: 8, bottom: 8 })
+          .backgroundBlurStyle(BlurStyle.COMPONENT_THICK)
+          .backgroundColor('#CC14141A')
+          .border({ width: 0.75, color: '#33FFFFFF' })
+          .borderRadius(Theme.R_PILL)
+          .margin({ bottom: this.tabInset + 22 })
+          .hitTestBehavior(HitTestMode.None)
       }
 
     }

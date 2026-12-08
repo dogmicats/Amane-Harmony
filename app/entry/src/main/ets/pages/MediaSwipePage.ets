@@ -9,6 +9,7 @@ import { safeDetail, safeItems } from '../common/Safe';
 import { posterItem } from '../common/Util';
 import { setPageFullScreen } from '../common/PageFullscreen';
 import { Haptics } from '../common/Haptics';
+import { BuildConfig } from '../common/BuildConfig';
 import { MediaSwipeLaunch, SwipeSession } from '../common/SwipeSession';
 import { addWatchLater, removeWatchLater } from '../ext/watchlater/WatchLaterApi';
 import { FacetMediaItem, FacetMediaList, safeFacetMediaList } from '../ext/facets/FacetTypes';
@@ -52,6 +53,10 @@ struct MediaSwipePage {
   @State undoCount: number = 0;
   @State toast: string = '';
   @State metaTick: number = 0;
+  @State triageScope: string = 'undecided';
+  @State switchingScope: boolean = false;
+  @State showPurge: boolean = false;
+  @State purgeTarget: MediaItem | undefined = undefined;
 
   @State dragX: number = 0;
   @State dragY: number = 0;
@@ -61,6 +66,7 @@ struct MediaSwipePage {
 
   private pageUrlTemplate: string = '';
   private pageKind: string = 'browse';
+  private triageBaseUrl: string = '';
   private loadedOffset: number = 0;
   private animating: boolean = false;
   private lastVelX: number = 0;
@@ -85,6 +91,10 @@ struct MediaSwipePage {
       }
       this.pageUrlTemplate = launch.pageUrlTemplate === undefined ? '' : launch.pageUrlTemplate;
       this.pageKind = launch.pageKind === undefined || launch.pageKind.length === 0 ? 'browse' : launch.pageKind;
+      this.triageBaseUrl = launch.triageBaseUrl === undefined ? '' : launch.triageBaseUrl;
+      if (launch.triageScope !== undefined) {
+        this.triageScope = launch.triageScope;
+      }
       this.hasMore = this.pageUrlTemplate.length > 0 && this.items.length < this.total;
       for (let i = 0; i < this.items.length; i++) {
         this.seenIds.add(this.items[i].id);
@@ -95,7 +105,11 @@ struct MediaSwipePage {
       this.curIndex = 0;
       this.syncSlots();
       this.prefetchMetaAround(0);
-      this.maybeLoadMore();
+      if (this.mode === 'pojie_triage' && this.items.length === 0 && this.triageBaseUrl.length > 0) {
+        this.switchTriageScope(this.triageScope);
+      } else {
+        this.maybeLoadMore();
+      }
     } else {
       this.showToast('未读取到影片列表');
     }
@@ -218,7 +232,10 @@ struct MediaSwipePage {
       return;
     }
     this.loadingMore = true;
-    const url: string = this.pageUrlTemplate.replace('{offset}', `${this.loadedOffset}`);
+    const reqOffset: number = (this.mode === 'pojie_triage' && this.triageScope.length > 0)
+      ? Math.max(0, this.items.length)
+      : this.loadedOffset;
+    const url: string = this.pageUrlTemplate.replace('{offset}', `${reqOffset}`);
     httpGet(url, Store.I.token).then((text: string) => {
       let incoming: MediaItem[] = [];
       let srvTotal: number = this.total;
@@ -318,7 +335,75 @@ struct MediaSwipePage {
     }, 185);
   }
 
+  private async switchTriageScope(scope: string): Promise<void> {
+    if (this.triageBaseUrl.length === 0 || this.switchingScope) {
+      return;
+    }
+    this.triageScope = scope;
+    this.switchingScope = true;
+    const tpl: string = scope.length > 0
+      ? this.triageBaseUrl
+      : this.triageBaseUrl;
+    this.pageUrlTemplate = tpl;
+    try {
+      const text: string = await httpGet(tpl.replace('{offset}', '0'), Store.I.token);
+      const br: BrowseResult = JSON.parse(text) as BrowseResult;
+      const list: MediaItem[] = safeItems(br.items);
+      const srvTotal: number = br.total !== undefined && br.total !== null ? br.total : list.length;
+      this.seenIds.clear();
+      for (let i = 0; i < list.length; i++) {
+        this.seenIds.add(list[i].id);
+        if (list[i].actors !== undefined && list[i].actors.length > 0) {
+          this.actorMap.set(list[i].id, list[i].actors);
+        }
+      }
+      this.items = list;
+      this.curIndex = 0;
+      this.loadedOffset = list.length;
+      this.total = Math.max(list.length, srvTotal);
+      this.hasMore = list.length > 0 && list.length < this.total;
+      this.syncSlots();
+      this.prefetchMetaAround(0);
+    } catch (_err) {
+      this.showToast('切换范围失败', 1400);
+    } finally {
+      this.switchingScope = false;
+    }
+  }
+
+  private onPurgeComplete(metadataDeleted: boolean): void {
+    const target: MediaItem | undefined = this.purgeTarget;
+    this.showPurge = false;
+    this.purgeTarget = undefined;
+    if (target === undefined) {
+      return;
+    }
+    const label: string = target.number.length > 0 ? target.number : target.title;
+    const nextList: MediaItem[] = [];
+    for (let i = 0; i < this.items.length; i++) {
+      if (this.items[i].id !== target.id) {
+        nextList.push(this.items[i]);
+      }
+    }
+    this.items = nextList;
+    if (this.curIndex >= this.items.length && this.items.length > 0) {
+      this.curIndex = this.items.length - 1;
+    }
+    if (this.total > 0) {
+      this.total -= 1;
+    }
+    this.syncSlots();
+    this.prefetchMetaAround(this.curIndex);
+    this.maybeLoadMore();
+    this.showToast(metadataDeleted
+      ? `已删除文件与元数据 · ${label}`
+      : `已删网盘副本（保留本地） · ${label}`, 1800);
+  }
+
   private leftLabel(): string {
+    if (this.mode === 'pojie_triage') {
+      return '入库';
+    }
     if (this.mode === 'watch_later_clean') {
       return '保留';
     }
@@ -329,6 +414,9 @@ struct MediaSwipePage {
   }
 
   private rightLabel(): string {
+    if (this.mode === 'pojie_triage') {
+      return '暂跳过';
+    }
     if (this.mode === 'watch_later_clean') {
       return '移出';
     }
@@ -454,11 +542,6 @@ struct MediaSwipePage {
       return;
     }
     try {
-      if (this.mode === 'watch_later_clean' && last.action === 'right') {
-        await addWatchLater(last.item.id);
-      } else if (this.mode !== 'watch_later_clean' && last.action === 'left') {
-        await removeWatchLater(last.item.id);
-      }
     } catch (_e) {
       // 网络失败仍允许放回列表供用户重选
     }
@@ -802,24 +885,11 @@ struct MediaSwipePage {
           .alignItems(HorizontalAlign.Start)
           .layoutWeight(1)
 
-          if (this.mode !== 'watch_later_clean') {
-            Text('稍后再看')
-              .fontSize(11.5)
-              .fontWeight(FontWeight.Medium)
-              .fontColor(Theme.TEXT)
-              .padding({ left: 11, right: 11, top: 6, bottom: 6 })
-              .backgroundBlurStyle(BlurStyle.COMPONENT_THICK)
-              .backgroundColor('#24FFFFFF')
-              .border({ width: 0.5, color: '#33FFFFFF' })
-              .borderRadius(Theme.R_PILL)
-              .onClick(() => {
-                router.pushUrl({ url: 'pages/WatchLaterPage' });
-              })
-          }
         }
         .width('100%')
         .padding({ left: 12, right: 14, top: this.topInset + 6, bottom: 10 })
         .alignItems(VerticalAlign.Center)
+
 
         // 中央卡片舞台
         if (this.frontSlot.length > 0) {
@@ -971,45 +1041,7 @@ struct MediaSwipePage {
                 this.undoLast();
               })
 
-              // 稍后再看清扫模式：给一颗一键开播按钮；其余模式：切下一部按钮
-              if (this.mode === 'watch_later_clean') {
-                Column() {
-                  SymbolGlyph($r('sys.symbol.play_fill'))
-                    .fontSize(16)
-                    .fontColor([Theme.ACCENT_INK])
-                }
-                .width(46)
-                .height(46)
-                .justifyContent(FlexAlign.Center)
-                .alignItems(HorizontalAlign.Center)
-                .backgroundBlurStyle(BlurStyle.COMPONENT_THICK)
-                .backgroundColor(Theme.accentAlpha(0.22))
-                .border({ width: 0.75, color: Theme.inkAlpha(0.45) })
-                .borderRadius(23)
-                .onClick(() => {
-                  const cur: MediaItem | undefined = this.currentItem();
-                  if (cur !== undefined) {
-                    this.openDetail(cur, true);
-                  }
-                })
-              } else {
-                Column() {
-                  SymbolGlyph($r('sys.symbol.arrow_up'))
-                    .fontSize(17)
-                    .fontColor([Theme.TEXT])
-                }
-                .width(46)
-                .height(46)
-                .justifyContent(FlexAlign.Center)
-                .alignItems(HorizontalAlign.Center)
-                .backgroundBlurStyle(BlurStyle.COMPONENT_THICK)
-                .backgroundColor('#22FFFFFF')
-                .border({ width: 0.75, color: '#30FFFFFF' })
-                .borderRadius(23)
-                .onClick(() => {
-                  this.stepCard(1);
-                })
-              }
+              // 稍后再看清扫模式：一键开播；其余模式：切下一部
 
               // 右侧：负向动作（对应右滑）
               Row({ space: 5 }) {
@@ -1074,18 +1106,6 @@ struct MediaSwipePage {
                     this.undoLast();
                   })
               }
-              if (this.mode !== 'watch_later_clean') {
-                Text('去稍后再看')
-                  .fontSize(13)
-                  .fontColor(Theme.ACCENT_INK)
-                  .padding({ left: 16, right: 16, top: 10, bottom: 10 })
-                  .backgroundColor(Theme.accentAlpha(0.20))
-                  .border({ width: 0.75, color: Theme.inkAlpha(0.50) })
-                  .borderRadius(20)
-                  .onClick(() => {
-                    router.pushUrl({ url: 'pages/WatchLaterPage' });
-                  })
-              }
               Text('返回')
                 .fontSize(13)
                 .fontWeight(FontWeight.Medium)
@@ -1129,5 +1149,15 @@ struct MediaSwipePage {
     .height('100%')
     .backgroundColor(Theme.BG)
     .expandSafeArea([SafeAreaType.SYSTEM], [SafeAreaEdge.TOP, SafeAreaEdge.BOTTOM])
+    .bindSheet($$this.showPurge, this.PurgeSheet(), {
+      height: SheetSize.FIT_CONTENT,
+      dragBar: false,
+      backgroundColor: Theme.BG,
+      blurStyle: BlurStyle.COMPONENT_ULTRA_THICK
+    })
+  }
+
+  @Builder
+  PurgeSheet() {
   }
 }

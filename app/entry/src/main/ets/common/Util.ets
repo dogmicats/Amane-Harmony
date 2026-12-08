@@ -104,5 +104,17 @@ export function markColor(label: string): string {
   if (label === '归档') {
     return '#F2C14E';
   }
+  if (label === '已入库') {
+    return '#4ADE80';
+  }
+  if (label === '待入库') {
+    return '#60A5FA';
+  }
+  if (label === '入库失败') {
+    return '#FF6B6B';
+  }
+  if (label === '已跳过') {
+    return '#A3A3B2';
+  }
   return '#8FC6FF';
 }

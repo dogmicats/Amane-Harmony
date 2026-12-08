@@ -26,13 +26,23 @@ from core.text import rel_score
 # 函数体一字未改 —— 拆模块只搬位置，不顺手改逻辑。
 # --------------------------------------------------------------------------- #
 
+_USER_WAL_READY = False
+
+
 @contextmanager
 def user_db():
     """每次用完关闭：原来 with 只提交不关闭，久了会堆积连接和 fd。"""
-    conn = sqlite3.connect(USER_DB, timeout=10)
+    global _USER_WAL_READY
+    conn = sqlite3.connect(USER_DB, timeout=15)
     conn.row_factory = sqlite3.Row
-    conn.execute("PRAGMA journal_mode=WAL")
+    if not _USER_WAL_READY:
+        try:
+            conn.execute("PRAGMA journal_mode=WAL")
+            _USER_WAL_READY = True
+        except Exception:
+            pass
     conn.execute("PRAGMA synchronous=NORMAL")
+    conn.execute("PRAGMA busy_timeout=10000")
     try:
         yield conn
         conn.commit()

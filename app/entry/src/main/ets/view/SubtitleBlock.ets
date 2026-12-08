@@ -60,6 +60,9 @@ export struct SubtitleBlock {
   }
 
   aboutToAppear(): void {
+    if (this.metaId > 0) {
+      this.loadedFor = this.metaId;
+    }
     this.reload();
   }
 

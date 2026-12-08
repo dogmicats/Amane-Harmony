@@ -18,6 +18,10 @@ export interface MediaSwipeLaunch {
   pageUrlTemplate?: string;
   /** 分页返回格式：'browse'（默认）或 'facet'。 */
   pageKind?: string;
+  /** 可选扩展筛选上下文。 */
+  triageLibId?: number;
+  triageScope?: string;
+  triageBaseUrl?: string;
 }
 
 export interface ActorSwipeLaunch {

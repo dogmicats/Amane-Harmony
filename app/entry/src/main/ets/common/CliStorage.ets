@@ -54,8 +54,8 @@ const KIND_DEFS: KindDef[] = [
     desc: '抽卡与亮点页缓存的图片，删后不影响原片。'
   },
   {
-    key: 'export', dir: 'export', label: '导出的图片', hasCap: false, cleanable: true,
-    desc: '保存到相册时生成的临时副本，不影响相册原图。'
+    key: 'export', dir: 'export', label: '导出的图片与轻小说', hasCap: false, cleanable: true,
+    desc: '保存/分享图片与视觉小说（HTML/MD/TXT）时生成的临时副本，清理不影响相册或已存文件。'
   },
   {
     key: 'mpvconf', dir: 'mpvconf', label: '播放器配置', hasCap: false, cleanable: false,

@@ -70,6 +70,14 @@ export interface StreamList {
 
 
 
+export interface MediaPalette {
+  dominant: string;
+  secondary: string;
+  muted_bg: string;
+  glow: string;
+  on_dominant?: string;
+}
+
 export interface ItemDetail {
   id: number;
   number: string;
@@ -118,6 +126,16 @@ export interface ItemDetail {
   poster_is_custom?: boolean;
   /** 服务端覆盖层：这部片有任何本地改动（字段或封面）。 */
   overridden?: boolean;
+  /** 3.0 动态氛围色盘（OKLCH 4 色 + 前景对比色）：首帧同步着色。 */
+  palette?: MediaPalette;
+  /** 3.0 是否已存在 AI 拆解章节（用于首屏点亮「故事」入口与「章节 ✦」徽章）。 */
+  has_chapters?: boolean;
+  chapter_count?: number;
+  /** 3.0 是否已生成视觉小说缓存（由 /api/user/item 首包直接带回，免额外查询）。 */
+  has_story?: boolean;
+  story_styles?: string[];
+  plot_summary?: string;
+  plot_tags?: string[];
 }
 
 export interface HomeRow {

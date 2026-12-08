@@ -37,6 +37,8 @@ export struct BannerRow {
    * 传数组而不是回调：ArkTS 的自定义组件传函数属性在 ForEach 重建时会踩引用，数组更稳。
    */
   @Prop lines: ReasonLine[] = [];
+  /** 首页「发现舱」自带统一 Tab 顶栏时传 true，隐藏重复行头。 */
+  @Prop hideHeader: boolean = false;
 
   /** 这部片今天的理由（没有就空串，卡片下方不留白）。 */
   private reasonOf(id: number): string {
@@ -71,6 +73,7 @@ export struct BannerRow {
 
   build() {
     Column() {
+      if (!this.hideHeader) {
       Row() {
         Column() {
           Row({ space: 6 }) {
@@ -146,6 +149,7 @@ export struct BannerRow {
       }
       .width('100%')
       .padding({ left: Theme.PAGE_PAD, right: Theme.PAGE_PAD, bottom: 10 })
+      }
 
       List({ space: 12 }) {
         ForEach(this.items, (item: MediaItem) => {

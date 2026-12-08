@@ -344,9 +344,9 @@ struct SettingsConnectionPage {
               .borderRadius(18)
               .border({ width: 0.75, color: Theme.STROKE })
 
-              // 局域网地址分组卡
+              // 1. 局域网分组卡
               Column({ space: 12 }) {
-                Text('局域网地址')
+                Text('局域网')
                   .fontSize(13.5)
                   .fontWeight(FontWeight.Medium)
                   .fontColor(Theme.TEXT)
@@ -359,30 +359,6 @@ struct SettingsConnectionPage {
                   this.draftUser = v;
                 })
 
-                if (BuildConfig.CHANNEL === 'self') {
-                  Row({ space: 10 }) {
-                    SymbolGlyph($r('sys.symbol.slider_horizontal_2'))
-                      .fontSize(15)
-                      .fontColor([Theme.ACCENT_INK])
-                    Text('本机开发实例 :本地端口')
-                      .fontSize(12.5)
-                      .fontColor(Theme.TEXT)
-                      .layoutWeight(1)
-                    Toggle({ type: ToggleType.Switch, isOn: this.devActive })
-                      .selectedColor(Theme.ACCENT)
-                      .onChange((v: boolean) => {
-                        if (v !== this.devActive) {
-                          this.toggleDevLocal(v);
-                        }
-                      })
-                  }
-                  .width('100%')
-                  .padding({ left: 12, right: 10, top: 7, bottom: 7 })
-                  .backgroundColor('#141114')
-                  .border({ width: 0.5, color: '#1AFFFFFF' })
-                  .borderRadius(12)
-                  .alignItems(VerticalAlign.Center)
-                }
               }
               .width('100%')
               .padding(14)
@@ -390,9 +366,9 @@ struct SettingsConnectionPage {
               .borderRadius(18)
               .border({ width: 0.75, color: Theme.STROKE })
 
-              // 外网与认证分组卡
+              // 2. 外网分组卡
               Column({ space: 12 }) {
-                Text('外网与认证')
+                Text('外网')
                   .fontSize(13.5)
                   .fontWeight(FontWeight.Medium)
                   .fontColor(Theme.TEXT)
@@ -413,17 +389,6 @@ struct SettingsConnectionPage {
                       this.wanPreset = 'domain';
                     }
                   })
-                  if (BuildConfig.CHANNEL === 'self') {
-                    VelvetChip({
-                      active: this.wanPreset === 'dev',
-                      padH: 12,
-                      padV: 6,
-                      fs: 11.5,
-                      onTap: () => {
-                        this.wanPreset = 'dev';
-                      }
-                    })
-                  }
                   VelvetChip({
                     label: '自定义',
                     active: this.wanPreset === 'custom',
@@ -449,8 +414,20 @@ struct SettingsConnectionPage {
                   .fontSize(10.5)
                   .fontColor(Theme.TEXT_FAINT)
                   .width('100%')
+              }
+              .width('100%')
+              .padding(14)
+              .backgroundColor(Theme.CARD)
+              .borderRadius(18)
+              .border({ width: 0.75, color: Theme.STROKE })
 
-                SettingsRowDivider({ indent: 0 })
+              // 3. 认证分组卡（局域网与外网共用）
+              Column({ space: 10 }) {
+                Text('认证')
+                  .fontSize(13.5)
+                  .fontWeight(FontWeight.Medium)
+                  .fontColor(Theme.TEXT)
+                  .width('100%')
 
                 Column({ space: 6 }) {
                   Text('API Token')
@@ -489,6 +466,11 @@ struct SettingsConnectionPage {
                   .borderRadius(12)
                 }
                 .width('100%')
+
+                Text('局域网与外网共用此服务端访问令牌。')
+                  .fontSize(10.5)
+                  .fontColor(Theme.TEXT_FAINT)
+                  .width('100%')
               }
               .width('100%')
               .padding(14)

@@ -1,3 +1,4 @@
+import { router } from '@kit.ArkUI';
 import { Store } from '../common/Store';
 import { Theme } from '../common/Theme';
 import { Personalize } from '../common/Personalize';
@@ -33,6 +34,101 @@ const SETTLE_MS: number = 180;
 /** 心形：已喜欢 / 未喜欢。已喜欢用暖粉，在任意画面上都看得清。 */
 const LIKE_ON: string = '#FF6B93';
 const LIKE_OFF: string = '#FFFFFF';
+
+/** 单张剧照瓦片：画面保持零新增遮挡，长按呼出「找类似画面 / 查看大图」菜单（零参方法引用）。 */
+@Component
+struct StillWallTile {
+  @Prop url: string = '';
+  @Prop ratio: number = FALLBACK_RATIO;
+  @Prop showLike: boolean = false;
+  @Prop isLiked: boolean = false;
+  @Prop isMined: boolean = false;
+  onImgSize: (w: number, h: number) => void = (_w: number, _h: number) => {};
+  onPick: () => void = () => {};
+  onLike: () => void = () => {};
+
+  @Builder
+  StillMenu() {
+    Menu() {
+      MenuItem({ content: '找类似画面' })
+        .onClick(() => {
+          if (this.url.length > 0) {
+            router.pushUrl({
+              url: 'pages/VisualChannelsPage',
+              params: { similarUrl: this.url }
+            });
+          }
+        })
+      MenuItem({ content: '查看大图' })
+        .onClick(() => {
+          this.onPick();
+        })
+    }
+  }
+
+  build() {
+    Stack({ alignContent: Alignment.TopEnd }) {
+      // 图片自己一层、且整块可点：嵌套滚动里只绑 Image 时偶发只命中内容区，
+      // 点了像没反应。心形是和它并列的另一层，点♥不会连带触发看图。
+      Stack({ alignContent: Alignment.BottomStart }) {
+        Image(Store.I.img(this.url))
+          .width('100%')
+          .aspectRatio(this.ratio)
+          .objectFit(ImageFit.Cover)
+          .borderRadius(10)
+          .backgroundColor(Theme.CARD)
+          .onComplete((e) => {
+            if (e !== undefined && e !== null) {
+              this.onImgSize(e.width, e.height);
+            }
+          })
+
+        // 「我截的帧」标记（用户第 4 条）：刮削剧照和我自己截的必须一眼能分开。
+        if (this.isMined) {
+          Row({ space: 3 }) {
+            Text('◎')
+              .fontSize(8)
+              .fontColor('#FFD06B')
+            Text('我截的')
+              .fontSize(8)
+              .fontColor('#FFFFFF')
+          }
+          .padding({ left: 5, right: 5, top: 2, bottom: 2 })
+          .backgroundColor('#A6000000')
+          .borderRadius(6)
+          .margin({ left: 6, bottom: 6 })
+          .hitTestBehavior(HitTestMode.None)
+        }
+      }
+      .width('100%')
+      .onClick(() => {
+        this.onPick();
+      })
+      .bindContextMenu(this.StillMenu, ResponseType.LongPress)
+
+      if (this.showLike) {
+        // 心形只在需要时叠上去：详情页 / 我的喜爱有，抽卡墙没有。
+        Stack() {
+          SymbolGlyph(this.isLiked
+            ? $r('sys.symbol.heart_fill') : $r('sys.symbol.heart'))
+            .fontSize(14)
+            .fontColor([this.isLiked ? LIKE_ON : LIKE_OFF])
+        }
+        .width(26)
+        .height(26)
+        .borderRadius(13)
+        .backgroundBlurStyle(BlurStyle.COMPONENT_THICK)
+        .backgroundColor('#59000000')
+        .border({ width: 0.5, color: '#2EFFFFFF' })
+        .margin({ top: 6, right: 6 })
+        .onClick(() => {
+          this.onLike();
+        })
+      }
+    }
+    .width('100%')
+  }
+}
 
 @Component
 export struct StillsWall {
@@ -168,65 +264,22 @@ export struct StillsWall {
 
   @Builder
   tile(i: number) {
-    Stack({ alignContent: Alignment.TopEnd }) {
-      // 图片自己一层、且整块可点：嵌套滚动里只绑 Image 时偶发只命中内容区，
-      // 点了像没反应。心形是和它并列的另一层，点♥不会连带触发看图。
-      Stack({ alignContent: Alignment.BottomStart }) {
-        Image(Store.I.img(this.urls[i]))
-          .width('100%')
-          .aspectRatio(this.ratioAt(i))
-          .objectFit(ImageFit.Cover)
-          .borderRadius(10)
-          .backgroundColor(Theme.CARD)
-          .onComplete((e) => {
-            if (e !== undefined && e !== null) {
-              this.noteSize(i, e.width, e.height);
-            }
-          })
-
-        // 「我截的帧」标记（用户第 4 条）：刮削剧照和我自己截的必须一眼能分开。
-        if (i < this.mined.length && this.mined[i]) {
-          Row({ space: 3 }) {
-            Text('◎')
-              .fontSize(8)
-              .fontColor('#FFD06B')
-            Text('我截的')
-              .fontSize(8)
-              .fontColor('#FFFFFF')
-          }
-          .padding({ left: 5, right: 5, top: 2, bottom: 2 })
-          .backgroundColor('#A6000000')
-          .borderRadius(6)
-          .margin({ left: 6, bottom: 6 })
-          .hitTestBehavior(HitTestMode.None)
-        }
-      }
-      .width('100%')
-      .onClick(() => {
+    StillWallTile({
+      url: i < this.urls.length ? this.urls[i] : '',
+      ratio: this.ratioAt(i),
+      showLike: this.showLike,
+      isLiked: i < this.liked.length ? this.liked[i] : false,
+      isMined: i < this.mined.length ? this.mined[i] : false,
+      onImgSize: (w: number, h: number) => {
+        this.noteSize(i, w, h);
+      },
+      onPick: () => {
         this.onPick(i);
-      })
-
-      if (this.showLike) {
-        // 心形只在需要时叠上去：详情页 / 我的喜爱有，抽卡墙没有。
-        Stack() {
-          SymbolGlyph(i < this.liked.length && this.liked[i]
-            ? $r('sys.symbol.heart_fill') : $r('sys.symbol.heart'))
-            .fontSize(14)
-            .fontColor([i < this.liked.length && this.liked[i] ? LIKE_ON : LIKE_OFF])
-        }
-        .width(26)
-        .height(26)
-        .borderRadius(13)
-        .backgroundBlurStyle(BlurStyle.COMPONENT_THICK)
-        .backgroundColor('#59000000')
-        .border({ width: 0.5, color: '#2EFFFFFF' })
-        .margin({ top: 6, right: 6 })
-        .onClick(() => {
-          this.onLike(i);
-        })
+      },
+      onLike: () => {
+        this.onLike(i);
       }
-    }
-    .width('100%')
+    })
   }
 
   build() {

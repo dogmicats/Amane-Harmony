@@ -38,7 +38,7 @@ jobs:
           print('schema fixture OK:', {k: len(v) for k, v in needed.items()})
           PY
       - name: 服务端与工具语法编译
-        run: python -m py_compile server/server.py server/ext/*/server_ext.py tools/agentctl.py tools/scan_secrets.py
+        run: python -m py_compile server/server.py server/core/*.py server/api/*.py server/ext/*/*.py tools/agentctl.py tools/scan_secrets.py
       - name: 扩展清单只含公开扩展
         run: |
           python - <<'PY'

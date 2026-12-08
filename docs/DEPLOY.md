@@ -20,7 +20,7 @@ AI 助手能帮你：读懂环境变量表、判断该走 Docker 还是纯 Pytho
 
 ---
 
-`server/server.py` 只用 Python 标准库（3.9+），**不需要 pip install**。它必须与 Amane **同机或共享同一个 data 目录**，因为要直读 `amane.db`。
+3.0.0 起，`amane-user` 单容器镜像集成了 `ffmpeg` 与轻量化视觉/多模态依赖（`server/requirements.txt`：Pillow、NumPy、sqlite-vec、onnxruntime、tokenizers；纯 Python 部署执行 `pip install -r server/requirements.txt` 即可，缺包时基础浏览与播放自动降级运行）。它必须与 Amane **同机或共享同一个 data 目录**，因为要直读 `amane.db`。AI 大模型与本地 SigLIP 2 视觉引擎均为按需选配，细节见 [AI 与视觉引擎指南](AI_VISION.md)。
 
 ## 环境变量
 
@@ -30,12 +30,13 @@ AI 助手能帮你：读懂环境变量表、判断该走 Docker 还是纯 Pytho
 | `AMANE_DATA` | `/amane-data` | Amane 的 data 目录，需可读 `amane.db`、`token`、`image_token`。 |
 | `AMANE_TOKEN` | 读 `{AMANE_DATA}/token` | 显式指定也行。 |
 | `IMAGE_TOKEN` | 读 `{AMANE_DATA}/image_token` | 图片代理鉴权。 |
-| `DATA_DIR` | `/data` | `user.db`、图片缓存、字幕缓存。 |
+| `DATA_DIR` | `/data` | `user.db`、图片/字幕/章节缓存与按需下载的 SigLIP 2 模型（`models/siglip2/`，约 430–765 MB；建议预留 ≥1GB）。 |
 | `PORT` | `8770` | 监听端口。 |
 | `MEDIA_ROOT` | — | compose 挂载卷的宿主路径占位（挂到 `/mnt/media`），**不参与字幕路径解析**。 |
 | `MEDIA_PATH_MAP` | 空 | `容器内路径=目标机路径`，逗号分隔，如 `/media2=/mnt/media`（右侧必须是容器里实际挂载到的路径；多个盘就各自加卷再逗号追加）。**必须最长前缀匹配**，构建器已按前缀长度排序。 |
 | `IMG_HOST_ALLOW_EXTRA` | 空 | 追加允许代理的图片主机。 |
 | `SUBTITLE_CACHE` | `{DATA_DIR}/subtitles` | 字幕缓存目录。 |
+| `ACTOR_PHOTOS_DIR` | `/photos` | 可选：本地演员精修/日常写真目录（按 `<演员名>/{gravure,sns}/` 组织）。 |
 | `PUBLIC_AMANE_URL` | 空 | 写进图片 URL 的对外地址，可选。 |
 
 > 路径映射怎么填：看 Amane 容器里 `media_files.path` 的前缀（如 `/media2/jav/xxx`），把它映射成旁挂服务能看到的位置。若纯 Python 直跑且与 Amane 看到的是同一套路径，`MEDIA_PATH_MAP` 留空即可。
@@ -71,7 +72,7 @@ docker compose -f deploy/compose.example.yml logs -f
 
 模板用同一个 docker network + 服务名互访，**不用 `network_mode: host`**（该模式在 Docker Desktop for Windows / macOS 上不生效）。Amane 的 data 与媒体目录以 `:ro` 挂载。
 
-也可以用 GHCR 上的预构建镜像：`image: ghcr.io/dogmicats/amane-user:2.9.2`，把 compose 里的 `build:` 换成 `image:` 即可。镜像由 `publish-image.yml` 在打 tag 时构建。
+也可以用 GHCR 上的预构建镜像：`image: ghcr.io/dogmicats/amane-user:3.0.0`，把 compose 里的 `build:` 换成 `image:` 即可。镜像由 `publish-image.yml` 在打 tag 时构建。
 
 ## 方案 B：纯 Python（不用 Docker）
 
@@ -99,7 +100,7 @@ python server\server.py
 
 ```sh
 curl http://127.0.0.1:8770/api/user/ping
-# {"ok":true,"version":"2.9.2",...}
+# {"ok":true,"version":"3.0.0",...}
 ```
 
 ## 外网反代（可选）

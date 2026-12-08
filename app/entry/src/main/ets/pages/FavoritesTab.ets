@@ -1064,7 +1064,6 @@ export struct FavoritesTab {
       .width('100%')
       .height('100%')
 
-      // 自动入库：左下角悬浮圆环，点开才是面板；只在影片分段出现
 
       // 排序 / 筛选抽屉：与媒体库同一套，遮罩 + 贴底面板
       if (this.seg === 'film' && (this.showSort || this.showFilter)) {

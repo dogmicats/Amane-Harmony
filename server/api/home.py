@@ -105,7 +105,7 @@ class HomeMixin(object):
             total = sum(v for _k, v in pairs) or 1.0
             return [{"name": k, "count": v, "ratio": round(v / total, 3)} for k, v in pairs]
 
-        self._json({
+        taste_payload = {
             "preset": daily_preset(),
             "explore_ratio": daily_ratio(),
             "presets": [
@@ -128,7 +128,14 @@ class HomeMixin(object):
             "studios": rank(prof["studios"], limit),
             "eras": rank(prof["eras"], limit),
             "prefixes": rank(prof["prefixes"], limit),
-        })
+        }
+        try:
+            extra_taste = EXT.call("taste_extra", limit)
+            if isinstance(extra_taste, dict):
+                taste_payload.update(extra_taste)
+        except Exception:
+            pass
+        self._json(taste_payload)
 
     @route("GET", r"/api/user/daily")
     def daily_prefs(self, query, *_) -> None:

@@ -23,6 +23,8 @@ export const PREF_STILL_COLS: string = 'ui_still_cols';
 export const PREF_HOME_ROWS: string = 'ui_home_rows';
 /** 沉浸光效强度：0 关 / 1 轻 / 2 强（见 `view/Fx.ets`）。 */
 export const PREF_FX: string = 'ui_fx_level';
+/** 一片一色动态氛围光（3.0 Dynamic Ambient Glass）：1 开（默认）/ 0 关。 */
+export const PREF_AMBIENT_GLASS: string = 'ui_ambient_glass';
 /**
  * 底部导航栏玻璃的不透明度（0–1）。
  *
@@ -44,6 +46,8 @@ export const KEY_STILL_COLS: string = 'amaneStillCols';
 export const KEY_THEME_EPOCH: string = 'amaneThemeEpoch';
 /** 沉浸光效强度（0/1/2）：页面用 `@StorageProp('amaneFx')` 订阅。 */
 export const KEY_FX: string = 'amaneFx';
+/** 一片一色动态氛围光（boolean）：详情页 / 故事模式 / 播放条订阅。 */
+export const KEY_AMBIENT_GLASS: string = 'amaneAmbientGlass';
 /** 底栏玻璃不透明度（0–1）：`Index` 用 `@StorageProp('amaneTabBarAlpha')` 订阅。 */
 export const KEY_TABBAR_ALPHA: string = 'amaneTabBarAlpha';
 
@@ -88,6 +92,7 @@ export class Personalize {
     // 「沉浸光感」混淆）。不再读旧偏好，老机器上存过的 0/1 一并复位到强；
     // 接口与偏好键都保留，将来要恢复只要把这里改回读 prefString 即可。
     AppStorage.setOrCreate<number>(KEY_FX, FX_DEFAULT);
+    AppStorage.setOrCreate<boolean>(KEY_AMBIENT_GLASS, Personalize.ambientGlass());
     // 底栏玻璃不透明度：用户在「外观」里调，Index 订阅这个键重建底栏材质
     AppStorage.setOrCreate<number>(KEY_TABBAR_ALPHA, Personalize.readTabBarAlpha());
     // 触感开关（2.6.1.18）：和光效分开一套偏好 —— 有人愿意要光但不要震
@@ -125,6 +130,15 @@ export class Personalize {
       return FX_MAX;
     }
     return v;
+  }
+
+  static ambientGlass(): boolean {
+    return Store.I.prefString(PREF_AMBIENT_GLASS, '1') !== '0';
+  }
+
+  static setAmbientGlass(on: boolean): void {
+    Store.I.prefSetString(PREF_AMBIENT_GLASS, on ? '1' : '0');
+    AppStorage.setOrCreate<boolean>(KEY_AMBIENT_GLASS, on);
   }
 
   /** 当前光效强度（页面里优先用 `@StorageProp('amaneFx')`，这里给非组件代码用）。 */

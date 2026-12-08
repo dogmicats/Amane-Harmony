@@ -1297,6 +1297,295 @@ def _ref_payload(token: str, *, score_provider: str | None = None) -> dict:
         raise ValueError(f"非法的 ref：{exc}") from exc
 
 
+def _notify_plot_chapters_sub_ready(item_id: int) -> None:
+    """新落盘中文字幕（含外语 AI 译后中字）后，清理 plot_chapters 的旧 no_sub/failed 占位，
+    绝不动已拆解完成的章节与轻小说，让剧情拆解与视觉小说可立刻吃上新字幕。"""
+    if item_id <= 0:
+        return
+    try:
+        with A.user_db() as conn:
+            conn.execute(
+                "DELETE FROM media_plot_meta WHERE metadata_id = ? AND status IN ('no_sub', 'failed')",
+                (item_id,),
+            )
+            conn.commit()
+    except Exception:
+        pass
+    try:
+        import sys
+        for mod in list(sys.modules.values()):
+            if mod is not None and hasattr(mod, "_invalidate_cues_cache"):
+                try:
+                    mod._invalidate_cues_cache(item_id)
+                except Exception:
+                    pass
+    except Exception:
+        pass
+
+
+_HANGUL_CHAR = re.compile(r"[\uAC00-\uD7AF]")
+_VTT_CUE_TIME = re.compile(
+    r"(\d{1,2}:\d{2}:\d{2}\.\d{3}|\d{2}:\d{2}\.\d{3})\s*-->\s*(\d{1,2}:\d{2}:\d{2}\.\d{3}|\d{2}:\d{2}\.\d{3})"
+)
+
+
+def _vtt_to_srt_ts(ts: str) -> str:
+    s = ts.strip()
+    if s.count(":") == 1:
+        s = "00:" + s
+    return s.replace(".", ",")
+
+
+def _parse_cues_for_llm(text: str, ext: str) -> list[tuple[str, str, str]]:
+    """将任意 SRT/ASS/VTT/SMI 字幕统一解析为 [(srt_start, srt_end, clean_text), ...]。"""
+    vtt = _to_vtt(text, ext)
+    blocks = re.split(r"\r?\n\s*\r?\n", vtt)
+    cues: list[tuple[str, str, str]] = []
+    for blk in blocks:
+        lines = [ln.strip() for ln in blk.splitlines() if ln.strip()]
+        if not lines:
+            continue
+        t_idx = -1
+        m_t = None
+        for i, ln in enumerate(lines[:3]):
+            m = _VTT_CUE_TIME.search(ln)
+            if m:
+                t_idx = i
+                m_t = m
+                break
+        if m_t is None or t_idx < 0:
+            continue
+        body_lines = lines[t_idx + 1:]
+        if not body_lines:
+            continue
+        body = "\n".join(body_lines)
+        body = re.sub(r"\{[^}]*\}", "", body)
+        body = re.sub(r"<[^>]+>", "", body).strip()
+        if not body:
+            continue
+        cues.append((_vtt_to_srt_ts(m_t.group(1)), _vtt_to_srt_ts(m_t.group(2)), body))
+    return cues
+
+
+def _is_cn_cue(body: str) -> bool:
+    """判断单条字幕 cue 是否真正含中文对白（严格区分纯日语汉字与中/双语字幕）。"""
+    lines = [ln.strip() for ln in body.splitlines() if ln.strip()]
+    if not lines:
+        return False
+    # 双语字幕（一行日文+一行中文）：只要存在任意一行属于清晰中文（有汉字且基本无假名），即算含中文
+    for ln in lines:
+        han = len(_CJK_CHAR.findall(ln))
+        if han < 1:
+            continue
+        kana = len(_KANA_CHAR.findall(ln))
+        hangul = len(_HANGUL_CHAR.findall(ln))
+        latin = sum(1 for c in ln if c.isascii() and c.isalpha())
+        if kana > 0 and (kana / (han + kana)) >= 0.22:
+            continue
+        denom = han + kana + hangul + latin
+        if denom > 0 and (han / denom) >= 0.25:
+            return True
+    return False
+
+
+def _detect_foreign_lang(text: str, detail: dict) -> str:
+    """识别值得交给 LLM 自动中译的完整外语字幕（典型如日语 Giga 完整字幕）。
+    返回 'ja' / 'en' / 'ko'，中文/双语或乱码/残缺字幕返回 ''。"""
+    cues = int(detail.get("cues") or 0)
+    cn_cue_ratio = float(detail.get("cn_cue_ratio") or 0.0)
+    if cues < 15 or cn_cue_ratio >= 0.40:
+        return ""
+    if text.count("\ufffd") > max(8, len(text) * 0.03):
+        return ""
+    # 只统计对白正文字符（剥离时间戳与标签）
+    sample = re.sub(r"\d{1,2}:\d{2}:\d{2}[.,]\d{3}", " ", text)
+    sample = re.sub(r"\{[^}]*\}|<[^>]+>", " ", sample)
+    han = len(_CJK_CHAR.findall(sample))
+    kana = len(_KANA_CHAR.findall(sample))
+    hangul = len(_HANGUL_CHAR.findall(sample))
+    latin = sum(1 for c in sample if c.isascii() and c.isalpha())
+    denom = max(1, han + kana + hangul + latin)
+    if kana / denom >= 0.06:
+        return "ja"
+    if hangul / denom >= 0.12:
+        return "ko"
+    if latin / denom >= 0.40:
+        return "en"
+    return ""
+
+
+def _lang_cn_name(code: str) -> str:
+    return {"ja": "日语", "en": "英语", "ko": "韩语"}.get(code, "外语")
+
+
+def _load_llm_translate_cfg() -> dict | None:
+    """读取全站统一 AI 配置并校验预算护栏（与 plot_chapters 共用 ai_settings 与 llm_usage_log）。"""
+    try:
+        with A.user_db() as conn:
+            cfg = {str(r["key"]): str(r["val"]) for r in conn.execute("SELECT key, val FROM ai_settings").fetchall()}
+            base = cfg.get("llm_base_url", "").strip().rstrip("/")
+            key = cfg.get("llm_api_key", "").strip()
+            model = cfg.get("llm_model", "deepseek-chat").strip() or "deepseek-chat"
+            if not base or not key or cfg.get("paused", "0") == "1":
+                return None
+            max_tok = int(float(cfg.get("daily_max_tokens") or 200000))
+            today_prefix = datetime.now().strftime("%Y-%m-%d")
+            r_tok = conn.execute(
+                "SELECT COALESCE(SUM(tokens_in + tokens_out), 0) FROM llm_usage_log WHERE created_at LIKE ?",
+                (today_prefix + "%",),
+            ).fetchone()
+            used_tok = int(r_tok[0] or 0) if r_tok else 0
+            if used_tok >= max_tok:
+                return None
+            return {
+                "base_url": base,
+                "api_key": key,
+                "model": model,
+                "price_in": float(cfg.get("llm_price_in") or 1.0),
+                "price_out": float(cfg.get("llm_price_out") or 2.0),
+            }
+    except Exception:
+        return None
+
+
+def _translate_subtitle_with_llm(
+    text: str,
+    ext: str,
+    src_lang: str,
+    number: str = "",
+    title: str = "",
+    item_id: int = 0,
+) -> tuple[str, dict] | None:
+    """将完整外语字幕按 65 条/批并发 3 路丢给 LLM 翻译为自然流畅的简体中文 SRT（严格保留原时间轴）。"""
+    cfg = _load_llm_translate_cfg()
+    if not cfg:
+        return None
+    cues = _parse_cues_for_llm(text, ext)
+    if len(cues) < 15 or len(cues) > 2600:
+        return None
+
+    from concurrent.futures import ThreadPoolExecutor
+    import urllib.request
+
+    url = cfg["base_url"] if cfg["base_url"].endswith("/chat/completions") else f"{cfg['base_url']}/chat/completions"
+    lang_nm = _lang_cn_name(src_lang)
+    ctx_head = f"影片：{number} {title[:40]}".strip()
+    batch_size = 65
+    batches: list[tuple[int, list[tuple[str, str, str]], list[str]]] = []
+    for start_i in range(0, len(cues), batch_size):
+        prev_ctx = [cues[k][2].replace("\n", " ")[:40] for k in range(max(0, start_i - 2), start_i)]
+        batches.append((start_i, cues[start_i: start_i + batch_size], prev_ctx))
+
+    tot_in = 0
+    tot_out = 0
+    tok_lock = threading.Lock()
+    no_think_flag = {"drop": False}
+
+    def _run_batch(b_spec: tuple[int, list[tuple[str, str, str]], list[str]]) -> dict[int, str]:
+        nonlocal tot_in, tot_out
+        start_i, chunk, prev_ctx = b_spec
+        lines_in = [f"{idx}: {c[2].replace(chr(10), ' / ')}" for idx, c in enumerate(chunk)]
+        ctx_line = f"前文参考：{' | '.join(prev_ctx)}\n" if prev_ctx else ""
+        sys_p = (
+            f"你是专业影视字幕译者。请把下面的{lang_nm}影片对白逐条翻译成自然、口语化、贴合情境的简体中文。\n"
+            "严格输出 JSON：{\"t\": {\"0\": \"译文\", \"1\": \"译文\", ...}}\n"
+            "要求：\n"
+            "1. 键必须是输入中的精确数字编号，逐条一一对应，严禁合并、拆分或遗漏条目；\n"
+            "2. 保留语气、情绪、称呼与停顿，忠实原意不回避成人对白，但行文自然不生硬；\n"
+            "3. 若原条含 ' / ' 表示双行字幕，译文可保留 ' / ' 或合为一句简短中文；纯拟声词/叹词直接译出自然中文。"
+        )
+        usr_p = f"{ctx_head}\n{ctx_line}--- 待译字幕（共 {len(chunk)} 条）---\n" + "\n".join(lines_in)
+
+        def _post(with_thinking: bool) -> tuple[int, str]:
+            pl: dict = {
+                "model": cfg["model"],
+                "temperature": 0.2,
+                "max_tokens": 2400,
+                "response_format": {"type": "json_object"},
+                "messages": [
+                    {"role": "system", "content": sys_p},
+                    {"role": "user", "content": usr_p},
+                ],
+            }
+            if with_thinking:
+                pl["thinking"] = {"type": "disabled"}
+            req = urllib.request.Request(
+                url,
+                data=json.dumps(pl, ensure_ascii=False).encode("utf-8"),
+                headers={"Authorization": f"Bearer {cfg['api_key']}", "Content-Type": "application/json"},
+                method="POST",
+            )
+            try:
+                with urllib.request.urlopen(req, timeout=45) as resp:
+                    return resp.status, resp.read().decode("utf-8", "replace")
+            except urllib.error.HTTPError as he:
+                return he.code, he.read().decode("utf-8", "replace")[:300]
+            except Exception:
+                return 0, ""
+
+        st, body = _post(not no_think_flag["drop"])
+        if st == 400 and not no_think_flag["drop"] and ("thinking" in body.lower() or "response_format" in body.lower()):
+            no_think_flag["drop"] = True
+            st, body = _post(False)
+        if st != 200 or not body:
+            return {}
+        try:
+            data = json.loads(body)
+            usage = data.get("usage") or {}
+            with tok_lock:
+                tot_in += int(usage.get("prompt_tokens") or 0)
+                tot_out += int(usage.get("completion_tokens") or 0)
+            msg = ((data.get("choices") or [{}])[0].get("message") or {})
+            content = str(msg.get("content") or "")
+            m_js = re.search(r"\{[\s\S]*\}", content)
+            if not m_js:
+                return {}
+            obj = json.loads(m_js.group(0))
+            mp = obj.get("t") if isinstance(obj.get("t"), dict) else (obj if isinstance(obj, dict) else {})
+            res_map: dict[int, str] = {}
+            for k_s, v_s in mp.items():
+                try:
+                    ki = int(str(k_s).strip())
+                except ValueError:
+                    continue
+                if 0 <= ki < len(chunk) and isinstance(v_s, str) and v_s.strip():
+                    res_map[start_i + ki] = v_s.strip().replace(" / ", "\n")
+            return res_map
+        except Exception:
+            return {}
+
+    translated_map: dict[int, str] = {}
+    with ThreadPoolExecutor(max_workers=3) as pool:
+        for bm in pool.map(_run_batch, batches):
+            translated_map.update(bm)
+
+    # 记账到 llm_usage_log，纳入每日预算护栏
+    if tot_in > 0 or tot_out > 0:
+        cost = (tot_in * cfg["price_in"] + tot_out * cfg["price_out"]) / 1_000_000.0
+        try:
+            with A.user_db() as conn:
+                conn.execute(
+                    "INSERT INTO llm_usage_log(metadata_id, model, tokens_in, tokens_out, cost_usd, status, created_at) "
+                    "VALUES(?,?,?,?,?,?,?)",
+                    (item_id, cfg["model"], tot_in, tot_out, cost, "sub_translate", _now()),
+                )
+                conn.commit()
+        except Exception:
+            pass
+
+    if len(translated_map) < max(10, int(len(cues) * 0.55)):
+        A.log(f"WARN 外语字幕 LLM 翻译覆盖率不足 ({len(translated_map)}/{len(cues)})，放弃替换")
+        return None
+
+    srt_blocks: list[str] = []
+    for idx, (s_ts, e_ts, orig_t) in enumerate(cues, 1):
+        zh_t = translated_map.get(idx - 1) or orig_t
+        srt_blocks.append(f"{idx}\n{s_ts} --> {e_ts}\n{zh_t}")
+    srt_text = "\n\n".join(srt_blocks) + "\n"
+    A.log(f"外语字幕({lang_nm}) AI 中译完成: item={item_id} {number} cues={len(translated_map)}/{len(cues)} tok={tot_in + tot_out}")
+    return srt_text, {"src_lang": src_lang, "translated_cues": len(translated_map), "total_cues": len(cues), "tokens": tot_in + tot_out}
+
+
 def _persist_online(item_id: int, provider: str, lang: str, name: str,
                     raw: bytes, ext: str, text: str, encoding: str) -> dict:
     """把已解码的字幕落缓存 + 写媒体目录 + 登记 owned + 记版本。
@@ -1337,6 +1626,8 @@ def _persist_online(item_id: int, provider: str, lang: str, name: str,
                      item["id"], "added")
 
     stats = _cue_stats(text, ext)
+    if tag in _CN_TAGS or _cn_ratio(text) >= 0.40:
+        _notify_plot_chapters_sub_ready(item_id)
     return {
         "kind": "library" if written else "cache",
         "files": written,
@@ -1416,7 +1707,29 @@ def subtitles_save(handler, query, *_):
         handler._error(422, "字幕内容为空或编码无法识别")
         return
 
+    translated_from = ""
+    if body.get("auto_translate", True) is not False:
+        _c_sc, _c_rs, c_det = _content_score(text, ext, _film_seconds(item_id))
+        src_lang = _detect_foreign_lang(text, c_det)
+        if src_lang:
+            number_s = _number_of(item_id)
+            tr = _translate_subtitle_with_llm(text, ext, src_lang, number=number_s, item_id=item_id)
+            if tr is not None:
+                zh_srt, _tr_meta = tr
+                text = zh_srt
+                raw = zh_srt.encode("utf-8")
+                ext = ".srt"
+                encoding = "utf-8"
+                lang = "zh"
+                provider = f"{provider}-ai"
+                base_stem = os.path.splitext(name)[0] or number_s or "subtitle"
+                name = f"{base_stem}.zh.srt"
+                translated_from = src_lang
+
     result = _persist_online(item_id, provider, lang, name, raw, ext, text, encoding)
+    if translated_from:
+        result["translated"] = True
+        result["translated_from"] = translated_from
     result["ok"] = True
     handler._json(result)
 
@@ -1722,7 +2035,7 @@ def _timeline(text: str, ext: str, film_sec: float = 0.0) -> dict:
             continue
         spans.append((start, end))
         body = block.split("\n", 1)[1] if "\n" in block else ""
-        if _cn_ratio(body) >= 0.15:
+        if _is_cn_cue(body):
             cn_cues += 1
     if not spans:
         return {"first": 0.0, "last": 0.0, "coverage": 0.0, "span": 0.0,
@@ -2573,6 +2886,74 @@ def _auto_core(iid: int, per_source: int, min_score: int, prefer_lang: str,
     # ③ 选最优：综合分优先，同分看语言偏好，再同分看内容分
     evaluated.sort(key=lambda x: (-x["combo"], -x["prefer"], -x["content"]))
     best = evaluated[0]
+
+    # ③.5 外语完整字幕自动中译兜底（如 Giga 日语完整字幕）：
+    # 绝不挤占已达标的优质中文字幕；仅当无达标中文字幕（或当前最优本身是外语字幕）时启用！
+    best_is_good_cn = (
+        best["combo"] >= min_score
+        and float((best.get("detail") or {}).get("cn_cue_ratio") or 0.0) >= 0.40
+        and not _detect_foreign_lang(best["text"], best.get("detail") or {})
+    )
+    if not best_is_good_cn:
+        foreign_cands: list[tuple[int, dict, str]] = []
+        for cand_ev in evaluated:
+            det_c = cand_ev.get("detail") or {}
+            src_lang = _detect_foreign_lang(cand_ev["text"], det_c)
+            if not src_lang:
+                continue
+            # 去掉中文密度 0 分惩罚后校验真实结构完整度（要求元数据匹配、无大段空缺）
+            seg_empty = int(det_c.get("seg_empty_run") or 0)
+            if cand_ev["meta"] >= 60 and seg_empty < 3 and cand_ev["content"] >= 35:
+                # 估算译为中文后可补回的中文密度与解码质量分作为排序参考
+                est_combo = int(round(cand_ev["meta"] * 0.4 + min(100, cand_ev["content"] + 25) * 0.6))
+                foreign_cands.append((est_combo, cand_ev, src_lang))
+        if foreign_cands:
+            foreign_cands.sort(key=lambda t: (-t[0], -t[1]["content"]))
+            est_c, f_ev, src_lang = foreign_cands[0]
+            lang_nm = _lang_cn_name(src_lang)
+            if dry_run:
+                if est_c >= min_score:
+                    f_ev["reasons"] = list(f_ev["reasons"]) + [f"检测到完整{lang_nm}字幕，正式补齐时将由 LLM 自动译为中文（预估 {est_c} 分）"]
+                    best = f_ev
+            else:
+                tr_res = _translate_subtitle_with_llm(
+                    f_ev["text"], f_ev["ext"], src_lang, number=number, title=title, item_id=iid
+                )
+                if tr_res is not None:
+                    zh_srt, tr_meta = tr_res
+                    tr_cand_meta = {
+                        "provider": f"{f_ev['provider']}-ai",
+                        "name": f"{os.path.splitext(f_ev['name'])[0]}.zh.srt",
+                        "lang": "zh",
+                        "site_duration": float((f_ev.get("detail") or {}).get("site_duration") or 0.0),
+                    }
+                    c_combo, c_meta, c_cont, c_reasons, c_detail = _combined_score(
+                        number, title, tr_cand_meta, zh_srt, ".srt", film_sec
+                    )
+                    c_reasons.append(f"由完整{lang_nm}字幕经 LLM 自动译为中文（{tr_meta['translated_cues']}/{tr_meta['total_cues']} 条）")
+                    c_detail["translated_from"] = src_lang
+                    c_detail["translated_cues"] = tr_meta["translated_cues"]
+                    tr_entry = {
+                        "provider": f"{f_ev['provider']}-ai",
+                        "name": tr_cand_meta["name"],
+                        "lang": "zh",
+                        "ref": f_ev["ref"],
+                        "combo": c_combo,
+                        "meta": c_meta,
+                        "content": c_cont,
+                        "reasons": c_reasons,
+                        "detail": c_detail,
+                        "prefer": 1,
+                        "encoding": "utf-8",
+                        "raw": zh_srt.encode("utf-8"),
+                        "ext": ".srt",
+                        "text": zh_srt,
+                        "translated_from": src_lang,
+                    }
+                    evaluated.insert(0, tr_entry)
+                    if c_combo >= best["combo"]:
+                        best = tr_entry
+
     ranked = [{
         "provider": e["provider"], "name": e["name"], "lang": e["lang"],
         "score": e["combo"], "meta": e["meta"], "content": e["content"],

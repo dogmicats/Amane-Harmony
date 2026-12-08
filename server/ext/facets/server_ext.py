@@ -300,7 +300,7 @@ _RECENT_JOIN = ("LEFT JOIN (SELECT metadata_id, MAX(created_at) AS last_at "
 
 
 def _agg_sql(kind: str, search: str, favorite: str, hidden: set | None = None,
-             rating: str = "", with_rating: bool = True) -> tuple[str, list]:
+             rating: str = "", with_rating: bool = True, min_count: int = 0) -> tuple[str, list]:
     """分类聚合子查询：实体行 + 片数 + 最新入库 / 最新发行。
 
     片数口径与上游一致（关联分类数挂载行、标量分类数同名 metadata 行）。
@@ -368,7 +368,8 @@ def _agg_sql(kind: str, search: str, favorite: str, hidden: set | None = None,
         select_args.append(search)
     join = ("LEFT JOIN u.facet_rating r ON r.kind = ? AND r.facet_id = e.id "
             if with_rating else "")
-    sql += " " + head + join + _RECENT_JOIN + cond + "GROUP BY e.id"
+    having = f" HAVING COUNT(m.id) >= {int(min_count)}" if min_count > 0 else ""
+    sql += " " + head + join + _RECENT_JOIN + cond + "GROUP BY e.id" + having
     # 参数按占位符出现顺序：SELECT 里的 rel → JOIN 里的 kind → WHERE
     return sql, select_args + ([kind] if with_rating else []) + args
 
@@ -649,7 +650,11 @@ def facets_list(handler, query, kind, *_):
     seed = _int(_one(query, "seed", "0"), 0, 0, 2 ** 31 - 1)
     if sort_by == "random" and seed == 0:
         seed = random.randrange(1, 2 ** 31 - 1)
-    agg, args = _agg_sql(kind, search, fav, hidden, rating, with_rating=True)
+    # 系列过滤噪声：库里大量只有 0/1 部的孤立系列名（大多并非真正系列），默认要求 >= 2 部
+    # （收藏列表、查看隐藏项、或显式传 ?min_count=1 时放行）
+    default_min = 2 if (kind == "series" and not include_hidden and fav != "true") else 0
+    min_count = _int(_one(query, "min_count", str(default_min)), default_min, 0, 100)
+    agg, args = _agg_sql(kind, search, fav, hidden, rating, with_rating=True, min_count=min_count)
     # 搜索时相关性是主序，用户选的排序退成次级：搜「三上」时「三上悠亜」必须排在
     # 「三上理子」前面，而不是谁作品多谁在前。
     order_sql = _order_sql(sort_by, order, seed)
@@ -659,7 +664,7 @@ def facets_list(handler, query, kind, *_):
         with A.amane_db() as conn:
             # 评分在 user.db，跨库 JOIN 靠 ATTACH；挂不上就退化成「不带评分」的查询
             if not _attach_user(conn):
-                agg, args = _agg_sql(kind, search, fav, hidden, "", with_rating=False)
+                agg, args = _agg_sql(kind, search, fav, hidden, "", with_rating=False, min_count=min_count)
             total = _num(conn.execute(f"SELECT COUNT(*) FROM ({agg})", args).fetchone()[0])
             rows = conn.execute(
                 f"{agg} ORDER BY {order_sql} LIMIT ? OFFSET ?",
@@ -1864,11 +1869,11 @@ def series_by_tags(handler, query, *_):
     n = len(ids)
     ph = ",".join("?" * n)
     sql = (
-        "SELECT m.series AS name, COUNT(*) n, MIN(m.id) sample_id "
+        "SELECT m.series AS name, COUNT(DISTINCT m.id) AS n, MIN(m.id) AS sample_id "
         "FROM metadata m JOIN metadata_tags mt ON mt.metadata_id = m.id "
         "WHERE m.series IS NOT NULL AND TRIM(m.series) <> '' "
         f"AND mt.tag_id IN ({ph}) "
-        "GROUP BY m.series HAVING COUNT(DISTINCT mt.tag_id) = ? "
+        "GROUP BY m.series HAVING COUNT(DISTINCT mt.tag_id) = ? AND COUNT(DISTINCT m.id) >= 2 "
         "ORDER BY n DESC LIMIT ?"
     )
     try:
@@ -2017,15 +2022,22 @@ def _suggest_kind(kind: str, raw: str, limit: int) -> dict:
         cond += f" AND e.id NOT IN ({','.join('?' * len(hidden))})"
         cond_args.extend(sorted(hidden))
 
+    having = " HAVING COUNT(m.id) >= 2 " if kind == "series" else " "
     sql = ("SELECT e.id AS id, e.name AS name, COUNT(m.id) AS cnt, "
            "CASE WHEN e.name LIKE ? ESCAPE '\\' THEN 0 ELSE 1 END AS pre "
-           + head + cond + " GROUP BY e.id "
+           + head + cond + " GROUP BY e.id" + having +
            "ORDER BY pre ASC, cnt DESC, LENGTH(e.name) ASC, e.id ASC LIMIT ?")
     try:
         with A.amane_db() as conn:
             rows = conn.execute(sql, (_esc(raw) + "%", *cond_args, limit)).fetchall()
-            total = _num(conn.execute(
-                f"SELECT COUNT(*) FROM {ent} e {cond}", cond_args).fetchone()[0])
+            if kind == "series":
+                total = _num(conn.execute(
+                    f"SELECT COUNT(*) FROM (SELECT e.id {head} {cond} GROUP BY e.id HAVING COUNT(m.id) >= 2)",
+                    cond_args,
+                ).fetchone()[0])
+            else:
+                total = _num(conn.execute(
+                    f"SELECT COUNT(*) FROM {ent} e {cond}", cond_args).fetchone()[0])
     except Exception as exc:  # noqa: BLE001
         A.log(f"WARN facets 联想 {kind} 失败: {exc}")
         return {"total": 0, "items": []}

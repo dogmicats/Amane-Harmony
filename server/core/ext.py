@@ -27,7 +27,7 @@ from core.image import image_dims, public_image
 from core.log import log
 from core.router import route
 from core.text import rel_score
-from core.upstream import amane_get, amane_post
+from core.upstream import amane_delete, amane_get, amane_post
 from core.util import now_iso
 
 EXTENSIONS_MANIFEST = os.environ.get("EXTENSIONS_MANIFEST", "/app/extensions.json")
@@ -104,7 +104,7 @@ class ExtensionHost:
             rel_score=rel_score,
             os=os, json=json, datetime=datetime, timedelta=timedelta, timezone=timezone,
             # 通用上游能力：扩展不必自己读凭据文件 / 拼图片代理 URL
-            amane_get=amane_get, amane_post=amane_post, public_image=public_image,
+            amane_get=amane_get, amane_post=amane_post, amane_delete=amane_delete, public_image=public_image,
             # 通用图片能力：量宽高（img_dims 缓存 + 只取头部 128KB）
             image_dims=image_dims,
             # 上传类扩展要把文件落盘，统一走核心，别各写一套路径规则

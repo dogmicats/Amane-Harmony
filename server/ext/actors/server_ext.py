@@ -465,24 +465,324 @@ def actors_list(handler, query, *_):
     })
 
 
+def _photo_file_exists(url: str) -> bool:
+    """过滤掉 actor_gallery 里磁盘文件已丢失的 /api/user/photo/<name> 死链，杜绝写真库出现黑图 404。"""
+    if not url.startswith("/api/user/photo/"):
+        return True
+    fname = url.split("/api/user/photo/", 1)[1].split("?", 1)[0].strip()
+    if not fname or "/" in fname or "\\" in fname:
+        return False
+    pdir = getattr(A, "photo_dir", None) or os.path.join(os.environ.get("DATA_DIR", "/data"), "photos")
+    return os.path.isfile(os.path.join(pdir, fname))
+
+
+def _actor_extra_photos(actor_id: int) -> list[str]:
+    """合并 actor_gallery（gfriends/手动加图，过滤已丢失文件）与 actor_photos（本地挂载精修/SNS）进入演员页写真库。"""
+    out: list[str] = [u for u in gallery_of(actor_id) if _photo_file_exists(u)]
+    seen = set(out)
+    try:
+        with A.user_db() as conn:
+            rows = conn.execute(
+                "SELECT id FROM actor_photos WHERE actor_id = ? AND face_ok = 1 ORDER BY mood_score DESC, id DESC LIMIT 40",
+                (actor_id,),
+            ).fetchall()
+            for r in rows:
+                u = f"/api/user/actor-photos/{int(r['id'])}"
+                if u not in seen:
+                    seen.add(u)
+                    out.append(u)
+    except Exception:
+        pass
+    return out
+
+
+def _gf_urls_for_actor(name: str, aliases: list[str], limit: int = 16) -> list[str]:
+    """从本地已缓存的 gfriends-index.json（32,000+ 演员）O(1) 命中主名+别名写真 URL。"""
+    index = _gf_index(blocking=False)
+    if not index:
+        return []
+    compact = _GF.get("by_compact") or {}
+    out: list[str] = []
+    seen: set[str] = set()
+    names = [name.strip()] + [a.strip() for a in aliases if a and a.strip() != name.strip()]
+    for nm in names:
+        if not nm:
+            continue
+        hits = list(index.get(nm, []))
+        if not hits:
+            key = nm.replace(" ", "")
+            hits = list(compact.get(key, []))
+        for u in hits:
+            if u not in seen:
+                seen.add(u)
+                out.append(u)
+                if len(out) >= limit:
+                    return out
+    return out
+
+
+# 缓存 (ts, ok, etag, content_length)：利用 HEAD 响应头免费拿 ETag 与 Content-Length，零像素下载即可去重 gfriends 跨厂牌同图！
+_GF_PROBE_CACHE: dict[str, tuple[float, bool, str, int]] = {}
+_GF_PROBE_INFLIGHT: set[str] = set()
+_PHOTO_DHASH_CACHE: dict[str, int] = {}
+
+
+def _calc_dhash_bytes(blob: bytes) -> int:
+    try:
+        import io
+        from PIL import Image  # type: ignore
+        with Image.open(io.BytesIO(blob)) as im:
+            g = im.convert("L").resize((9, 8))
+            px = list(g.getdata())
+        h = 0
+        bit = 0
+        for row in range(8):
+            off = row * 9
+            for col in range(8):
+                if px[off + col] > px[off + col + 1]:
+                    h |= (1 << bit)
+                bit += 1
+        return h
+    except Exception:
+        return 0
+
+
+def _dhash_hamming(a: int, b: int) -> int:
+    if not a or not b:
+        return 64
+    return (a ^ b).bit_count()
+
+
+def _file_dhash(path: str) -> int:
+    if not path or not os.path.isfile(path):
+        return 0
+    hit = _PHOTO_DHASH_CACHE.get(path)
+    if hit is not None:
+        return hit
+    try:
+        dh = _calc_dhash_bytes(open(path, "rb").read())
+        if dh:
+            if len(_PHOTO_DHASH_CACHE) > 4000:
+                _PHOTO_DHASH_CACHE.clear()
+            _PHOTO_DHASH_CACHE[path] = dh
+        return dh
+    except OSError:
+        return 0
+
+
+def _portrait_cached_dhash_for_src(src: str) -> int:
+    """若 vision 扩展已经缓存过该远端写真，直接复用其缓存 JPEG 计算 dHash 做跨源视觉去重。"""
+    pdir = os.path.join(os.path.dirname(getattr(A, "photo_dir", "/data/photos")), "portrait_cache")
+    for mode in ("raw", "crop"):
+        ck = hashlib.md5(f"{mode}|{src}|".encode("utf-8", errors="ignore")).hexdigest()
+        p = os.path.join(pdir, f"{ck}.jpg")
+        if os.path.isfile(p):
+            return _file_dhash(p)
+    return 0
+
+
+def _probe_gf_urls_worker(urls: list[str]) -> None:
+    import urllib.request
+    from concurrent.futures import ThreadPoolExecutor
+    now = time.time()
+
+    def _probe(u: str) -> tuple[str, bool, str, int]:
+        try:
+            req = urllib.request.Request(
+                u,
+                headers={"User-Agent": "AmaneMediaLibrary/3.0"},
+                method="HEAD",
+            )
+            with urllib.request.urlopen(req, timeout=2.5) as resp:
+                ok = 200 <= resp.status < 300
+                etag = str(resp.headers.get("ETag") or "").strip().strip('"')
+                try:
+                    clen = int(resp.headers.get("Content-Length") or "0")
+                except ValueError:
+                    clen = 0
+                return u, ok, etag, clen
+        except Exception:
+            return u, False, "", 0
+
+    try:
+        with ThreadPoolExecutor(max_workers=8) as ex:
+            for u, ok, etag, clen in ex.map(_probe, urls[:24]):
+                if len(_GF_PROBE_CACHE) > 8000:
+                    _GF_PROBE_CACHE.clear()
+                _GF_PROBE_CACHE[u] = (now, ok, etag, clen)
+    except Exception:
+        pass
+    finally:
+        for u in urls:
+            _GF_PROBE_INFLIGHT.discard(u)
+
+
+def _filter_live_gf_urls(urls: list[str], max_keep: int = 16, blocking: bool = False) -> list[str]:
+    """gfriends 外链验活 + 按 ETag / Content-Length 跨厂牌去重：
+    默认 non-blocking（演员详情页 0ms 返回不卡 2.5~5s，未缓存链接交给后台并发 HEAD 验活与指纹采集）。
+    """
+    if not urls:
+        return []
+    import threading
+    now = time.time()
+    need_probe: list[str] = []
+    for u in urls:
+        hit = _GF_PROBE_CACHE.get(u)
+        if (not hit or (now - hit[0]) > 21600.0) and u not in _GF_PROBE_INFLIGHT:
+            need_probe.append(u)
+
+    if need_probe:
+        if blocking:
+            for u in need_probe[:20]:
+                _GF_PROBE_INFLIGHT.add(u)
+            _probe_gf_urls_worker(need_probe[:20])
+        else:
+            batch = need_probe[:20]
+            for u in batch:
+                _GF_PROBE_INFLIGHT.add(u)
+            threading.Thread(target=_probe_gf_urls_worker, args=(batch,), daemon=True, name="gf-probe-bg").start()
+
+    live: list[str] = []
+    seen_etags: set[str] = set()
+    seen_lens: set[int] = set()
+    for u in urls:
+        hit = _GF_PROBE_CACHE.get(u)
+        if hit is not None:
+            _, ok, etag, clen = hit
+            if not ok:
+                continue
+            if etag and etag in seen_etags:
+                continue
+            if clen > 2048 and clen in seen_lens:
+                continue
+            if etag:
+                seen_etags.add(etag)
+            if clen > 2048:
+                seen_lens.add(clen)
+        live.append(u)
+        if len(live) >= max_keep:
+            break
+    return live
+
+
+def _detail_avatars(actor_id: int, raw_urls, name: str = "", aliases: list[str] | None = None) -> list[str]:
+    """演员详情页「写真库」全量汇总（0ms 非阻塞 + 跨源 URL/ETag/Content-Length/dHash 四重去重）：
+      1. 本地已入库的写真（actor_gallery + actor_photos）；
+      2. actors.image_urls 有效头像；
+      3. gfriends-index.json 官方写真（非阻塞验活 + 跨厂牌指纹与视觉 dHash 去重）。
+    """
+    out: list[str] = []
+    seen: set[str] = set()
+    seen_dhashes: list[int] = []
+    seen_canon: set[str] = set()
+    pdir = getattr(A, "photo_dir", os.path.join(os.environ.get("DATA_DIR", "/data"), "photos"))
+
+    def _canon_gf(u: str) -> str:
+        m = re.search(r"/Content/(.+?)(?:\?.*)?$", u or "")
+        return ("gf:" + urllib.parse.unquote(m.group(1)).lower()) if m else ""
+
+    def _is_dup_dhash(dh: int) -> bool:
+        return bool(dh and any(_dhash_hamming(dh, prev) <= 8 for prev in seen_dhashes))
+
+    # 1. 本地已有写真优先（毫秒直出 + 提取 dHash 避免后续远端源重复出现同一张写真）
+    for u in _actor_extra_photos(actor_id):
+        if not u or u in seen:
+            continue
+        dh = 0
+        if u.startswith("/api/user/photo/"):
+            fn = u.split("/api/user/photo/", 1)[1].split("?", 1)[0].strip()
+            dh = _file_dhash(os.path.join(pdir, fn))
+        if _is_dup_dhash(dh):
+            continue
+        seen.add(u)
+        if dh:
+            seen_dhashes.append(dh)
+        out.append(u)
+
+    # 2. actors.image_urls
+    gf_fallback_raw: list[str] = []
+    for u in _str_list(raw_urls):
+        s = u.strip()
+        if not s:
+            continue
+        if "raw.githubusercontent.com/gfriends/" in s:
+            gf_fallback_raw.append(s)
+            continue
+        ck = _canon_gf(s)
+        if ck and ck in seen_canon:
+            continue
+        dh = _portrait_cached_dhash_for_src(s)
+        if _is_dup_dhash(dh):
+            continue
+        if s.startswith("http") and ("wikimedia.org" in s or "wikipedia.org" in s):
+            p = f"/api/user/vision/portrait?src={urllib.parse.quote(s, safe='')}&mode=raw"
+        else:
+            p = A.public_image(s)
+        if p and p not in seen:
+            seen.add(p)
+            if ck:
+                seen_canon.add(ck)
+            if dh:
+                seen_dhashes.append(dh)
+            out.append(p)
+
+    # 3. 自动命中 gfriends-index.json（非阻塞验活 + 跨厂牌 ETag/Content-Length/dHash 去重）
+    gf_hits = _filter_live_gf_urls(_gf_urls_for_actor(name, aliases or [], limit=24), max_keep=16, blocking=False)
+    for gu in gf_hits:
+        ck = _canon_gf(gu)
+        if ck and ck in seen_canon:
+            continue
+        dh = _portrait_cached_dhash_for_src(gu)
+        if _is_dup_dhash(dh):
+            continue
+        p = f"/api/user/vision/portrait?src={urllib.parse.quote(gu, safe='')}&mode=raw"
+        if p not in seen:
+            seen.add(p)
+            if ck:
+                seen_canon.add(ck)
+            if dh:
+                seen_dhashes.append(dh)
+            out.append(p)
+
+    if not gf_hits:
+        for s in gf_fallback_raw:
+            ck = _canon_gf(s)
+            if ck and ck in seen_canon:
+                continue
+            p = A.public_image(s)
+            if p and p not in seen:
+                seen.add(p)
+                if ck:
+                    seen_canon.add(ck)
+                out.append(p)
+    return out[:24]
+
+
 def actors_detail(handler, query, actor_id, *_):
     """GET /api/user/actors/{id} —— 详情，列表刻意不返回的字段在这里补齐。"""
-    data = _upstream(f"/api/actors/{int(actor_id)}", {}, handler)
+    aid = int(actor_id)
+    data = _upstream(f"/api/actors/{aid}", {}, handler)
     if data is None:
         return
     out = _card(data)
+    aliases = _str_list(data.get("aliases"))
+    avatars = _detail_avatars(aid, data.get("image_urls"), name=_text(data.get("name")), aliases=aliases)
+    if avatars:
+        # 优先使用有效可用的首张写真作为头图（避免旧死链导致黑头图）
+        if not out.get("avatar") or "raw.githubusercontent.com" in str(data.get("image_urls") or ""):
+            out["avatar"] = avatars[0]
     out.update({
-        "aliases": _str_list(data.get("aliases")),
+        "aliases": aliases,
         "overview": _text(data.get("overview")),
         "tagline": _text(data.get("tagline")),
         "birthplace": _text(data.get("birthplace")),
         "bust": _num(data.get("bust")),
         "waist": _num(data.get("waist")),
         "hip": _num(data.get("hip")),
-        "avatars": _images(data.get("image_urls")) + gallery_of(int(actor_id)),
+        "avatars": avatars,
         "updated_at": _text(data.get("updated_at")),
-        "isFavorite": int(actor_id) in _fav_set(),
-        "myRating": _ratings_of([int(actor_id)]).get(int(actor_id), 0),
+        "isFavorite": aid in _fav_set(),
+        "myRating": _ratings_of([aid]).get(aid, 0),
     })
     handler._json(out)
 
@@ -1520,7 +1820,7 @@ def gallery_upload(handler, query, actor_id, *_):
 GF_INDEX_URL = "https://cdn.jsdelivr.net/gh/gfriends/gfriends@master/Filetree.json"
 GF_CDN = "https://cdn.jsdelivr.net/gh/gfriends/gfriends@master/Content"
 GF_TTL = 24 * 3600
-_GF = {"at": 0.0, "by_name": {}}
+_GF = {"at": 0.0, "by_name": {}, "by_compact": {}, "refreshing": False}
 
 
 def _gf_cache_path() -> str:
@@ -1528,37 +1828,10 @@ def _gf_cache_path() -> str:
     return os.path.join(base, "gfriends-index.json")
 
 
-def _gf_index() -> dict:
-    """索引（约 6MB JSON）→ {演员名: [候选相对路径]}，进程内 + 磁盘双层缓存。"""
-    if _GF["by_name"] and time.time() - _GF["at"] < GF_TTL:
-        return _GF["by_name"]
-
-    path = _gf_cache_path()
-    raw = ""
-    try:
-        if os.path.isfile(path) and time.time() - os.path.getmtime(path) < GF_TTL:
-            with open(path, encoding="utf-8") as fh:
-                raw = fh.read()
-    except OSError:
-        raw = ""
-    if not raw:
-        try:
-            req = urllib.request.Request(GF_INDEX_URL, headers={"User-Agent": "amane-user"})
-            with urllib.request.urlopen(req, timeout=45) as resp:
-                raw = resp.read().decode("utf-8", errors="replace")
-            os.makedirs(os.path.dirname(path), exist_ok=True)
-            with open(path, "w", encoding="utf-8") as fh:
-                fh.write(raw)
-        except Exception as exc:  # noqa: BLE001
-            A.log(f"WARN actors gfriends 索引拉取失败: {exc}")
-            return _GF["by_name"]
-
-    try:
-        data = json.loads(raw)
-    except ValueError:
-        return _GF["by_name"]
-
+def _parse_gf_raw(raw: str) -> tuple[dict, dict]:
+    data = json.loads(raw)
     by_name: dict = {}
+    by_compact: dict = {}
     for company, files in (data.get("Content") or {}).items():
         if not isinstance(files, dict):
             continue
@@ -1566,23 +1839,106 @@ def _gf_index() -> dict:
             if not isinstance(real, str):
                 continue
             stem = os.path.splitext(str(key))[0]
-            # 「三上悠亜-1」→ 主名「三上悠亜」，保留全部变体
             name = stem
             tail = stem.rsplit("-", 1)
             if len(tail) == 2 and tail[1].isdigit():
                 name = tail[0]
             url = f"{GF_CDN}/{urllib.parse.quote(company)}/{urllib.parse.quote(real.split('?')[0])}"
             by_name.setdefault(name, []).append(url)
+            ck = name.replace(" ", "")
+            if ck != name:
+                by_compact.setdefault(ck, []).append(url)
+            else:
+                by_compact.setdefault(ck, []).append(url)
+    return by_name, by_compact
 
-    _GF["by_name"] = by_name
-    _GF["at"] = time.time()
-    A.log(f"actors gfriends 索引就绪：{len(by_name)} 位演员")
-    return by_name
+
+def _refresh_gf_disk_bg(path: str) -> None:
+    try:
+        req = urllib.request.Request(GF_INDEX_URL, headers={"User-Agent": "amane-user"})
+        with urllib.request.urlopen(req, timeout=45) as resp:
+            raw = resp.read().decode("utf-8", errors="replace")
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.write(raw)
+        by_name, by_compact = _parse_gf_raw(raw)
+        _GF["by_name"] = by_name
+        _GF["by_compact"] = by_compact
+        _GF["at"] = time.time()
+        A.log(f"actors gfriends 索引后台刷新完成：{len(by_name)} 位演员")
+    except Exception as exc:  # noqa: BLE001
+        A.log(f"WARN actors gfriends 索引后台刷新失败: {exc}")
+    finally:
+        _GF["refreshing"] = False
+
+
+def _gf_index(blocking: bool = True) -> dict:
+    """索引（约 6MB JSON）→ {演员名: [候选路径]}，进程内 + 磁盘双层缓存 + O(1) 紧缩名索引；
+    演员详情页传 blocking=False 时优先读盘秒出、过期走后台静默刷新，绝不卡 45s！
+    """
+    if _GF["by_name"] and time.time() - _GF["at"] < GF_TTL:
+        return _GF["by_name"]
+
+    path = _gf_cache_path()
+    raw = ""
+    stale_disk = False
+    try:
+        if os.path.isfile(path):
+            stale_disk = (time.time() - os.path.getmtime(path)) >= GF_TTL
+            with open(path, encoding="utf-8") as fh:
+                raw = fh.read()
+    except OSError:
+        raw = ""
+
+    if raw:
+        try:
+            by_name, by_compact = _parse_gf_raw(raw)
+            _GF["by_name"] = by_name
+            _GF["by_compact"] = by_compact
+            _GF["at"] = time.time() - (GF_TTL - 120 if stale_disk else 0)
+            if stale_disk and not _GF["refreshing"]:
+                import threading
+                _GF["refreshing"] = True
+                threading.Thread(target=_refresh_gf_disk_bg, args=(path,), daemon=True, name="gf-idx-bg").start()
+            return by_name
+        except ValueError:
+            raw = ""
+
+    if not blocking:
+        if not _GF["refreshing"]:
+            import threading
+            _GF["refreshing"] = True
+            threading.Thread(target=_refresh_gf_disk_bg, args=(path,), daemon=True, name="gf-idx-bg").start()
+        return _GF["by_name"]
+
+    try:
+        req = urllib.request.Request(GF_INDEX_URL, headers={"User-Agent": "amane-user"})
+        with urllib.request.urlopen(req, timeout=45) as resp:
+            raw = resp.read().decode("utf-8", errors="replace")
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.write(raw)
+        by_name, by_compact = _parse_gf_raw(raw)
+        _GF["by_name"] = by_name
+        _GF["by_compact"] = by_compact
+        _GF["at"] = time.time()
+        A.log(f"actors gfriends 索引就绪：{len(by_name)} 位演员")
+        return by_name
+    except Exception as exc:  # noqa: BLE001
+        A.log(f"WARN actors gfriends 索引拉取失败: {exc}")
+        return _GF["by_name"]
 
 
 def _download(url: str, limit: int = 8 * 1024 * 1024) -> tuple[bytes, str] | None:
     try:
-        req = urllib.request.Request(url, headers={"User-Agent": "amane-user"})
+        fetch_url = url
+        ua = "amane-user"
+        if "wikimedia.org" in url or "wikipedia.org" in url:
+            ua = "AmaneMediaLibrary/3.0 (https://github.com/amane-harmony; personal-library)"
+            if "/Special:FilePath/" in fetch_url and "width=" not in fetch_url:
+                sep = "&" if "?" in fetch_url else "?"
+                fetch_url = f"{fetch_url}{sep}width=900"
+        req = urllib.request.Request(fetch_url, headers={"User-Agent": ua})
         with urllib.request.urlopen(req, timeout=30) as resp:
             ctype = (resp.headers.get("Content-Type") or "").lower()
             if "image" not in ctype:
@@ -1614,33 +1970,69 @@ def gallery_fetch(handler, query, actor_id, *_):
     limit = _int(str(body.get("limit") or "8"), 8, 1, 24)
 
     name = ""
+    aliases: list[str] = []
+    raw_img_urls: list[str] = []
     try:
         with A.amane_db() as conn:
-            row = conn.execute("SELECT name FROM actors WHERE id = ?", (aid,)).fetchone()
+            row = conn.execute("SELECT name, image_urls FROM actors WHERE id = ?", (aid,)).fetchone()
             if row is not None:
                 name = (row["name"] if not isinstance(row, tuple) else row[0]) or ""
+                iu = row["image_urls"] if not isinstance(row, tuple) else row[1]
+                if iu:
+                    try:
+                        parsed = json.loads(iu)
+                        if isinstance(parsed, list):
+                            raw_img_urls = [str(x).strip() for x in parsed if isinstance(x, str) and x.strip()]
+                    except Exception:
+                        pass
+            for ar in conn.execute("SELECT name FROM actor_aliases WHERE actor_id = ?", (aid,)).fetchall():
+                an = (ar["name"] if not isinstance(ar, tuple) else ar[0]) or ""
+                if an.strip() and an.strip() != name.strip():
+                    aliases.append(an.strip())
     except Exception as exc:  # noqa: BLE001
         A.log(f"ERROR actors 查演员名失败: {exc}")
     if not name:
         return handler._error(404, "演员不存在")
 
     index = _gf_index()
-    if not index:
-        return handler._error(502, "写真索引不可用（拉不到 gfriends 索引）")
-
-    candidates = list(index.get(name.strip(), []))
+    candidates: list[str] = []
+    seen_c: set[str] = set()
+    # 同步查主名 + 全部别名（例如 新ありな 合并后也能拉到 橋本ありな 的 gfriends 写真）
+    if index:
+        for nm in [name.strip()] + aliases:
+            if not nm:
+                continue
+            hits = list(index.get(nm, []))
+            if not hits:
+                key = nm.replace(" ", "")
+                for k, v in index.items():
+                    if k.replace(" ", "") == key:
+                        hits = list(v)
+                        break
+            for u in hits:
+                if u not in seen_c:
+                    seen_c.add(u)
+                    candidates.append(u)
+    # 补充演员库里的 Wikimedia 生活照一并下载归档到本地写真库
+    for u in raw_img_urls:
+        if ("wikimedia.org" in u or "wikipedia.org" in u) and u not in seen_c:
+            seen_c.add(u)
+            candidates.append(u)
     if not candidates:
-        # 名字里带空格/全半角差异时做一次宽松匹配
-        key = name.strip().replace(" ", "")
-        for k, v in index.items():
-            if k.replace(" ", "") == key:
-                candidates = list(v)
-                break
-    if not candidates:
+        if not index:
+            return handler._error(502, "写真索引不可用（拉不到 gfriends 索引）")
         return handler._json({"ok": True, "added": 0, "items": gallery_of(aid),
                               "note": f"gfriends 里没有「{name}」的图"})
 
     have = set(gallery_of(aid))
+    pdir = getattr(A, "photo_dir", os.path.join(os.environ.get("DATA_DIR", "/data"), "photos"))
+    have_dhashes: list[int] = []
+    for hu in have:
+        if hu.startswith("/api/user/photo/"):
+            hfn = hu.split("/api/user/photo/", 1)[1].split("?", 1)[0].strip()
+            dh0 = _file_dhash(os.path.join(pdir, hfn))
+            if dh0:
+                have_dhashes.append(dh0)
     added = 0
     for url in candidates:
         if added >= limit:
@@ -1654,6 +2046,10 @@ def gallery_fetch(handler, query, actor_id, *_):
         rel = f"/api/user/photo/{fname}"
         if rel in have:
             continue
+        # 64-bit 感知哈希视觉去重：跳过 gfriends 不同厂牌目录下仅重压缩/缩放的重复写真
+        dh = _calc_dhash_bytes(blob)
+        if dh and any(_dhash_hamming(dh, prev_dh) <= 8 for prev_dh in have_dhashes):
+            continue
         try:
             A.save_photo(fname, blob)
             with A.user_db() as conn:
@@ -1664,6 +2060,8 @@ def gallery_fetch(handler, query, actor_id, *_):
             A.log(f"WARN actors 写真入库失败（{url}）: {exc}")
             continue
         have.add(rel)
+        if dh:
+            have_dhashes.append(dh)
         added += 1
 
     handler._json({"ok": True, "added": added, "total": len(candidates),

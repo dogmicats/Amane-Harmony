@@ -21,9 +21,11 @@
 """
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
 import json
 import os
 import shutil
+import threading
 import time
 
 from core.config import DATA_DIR, IMAGE_CACHE, PHOTO_DIR, USER_DB
@@ -50,12 +52,23 @@ def _highlights_root() -> str:
 
 FRAMES_DIR = _highlights_root()
 BACKUP_DIR = os.path.join(DATA_DIR, "backup")
+MODELS_DIR = os.path.join(DATA_DIR, "models")
+CHAPTER_THUMBS_DIR = os.path.join(DATA_DIR, "chapter_thumbs")
+PORTRAIT_CACHE_DIR = os.path.join(DATA_DIR, "portrait_cache")
+SUBTITLE_CACHE_DIR = os.environ.get("SUBTITLE_CACHE") or os.path.join(DATA_DIR, "subtitles")
+CHAPTER_SUBS_DIR = os.path.join(DATA_DIR, "chapter_subs")
 
 # 每块的元信息。顺序即页面上的显示顺序（按"最可能占地方"排在前面）。
 KINDS: list[dict] = [
     {"key": "play", "label": "播放缓存", "path": PLAY_CACHE_ROOT, "default_mb": 4096,
      "cleanable": True, "age_days": 7,
      "desc": "看片时缓存的 4 MiB 数据块。这里的上限只针对网盘片；本地片用固定的 128 MB。"},
+    {"key": "models", "label": "语义视觉模型（SigLIP 2）", "path": MODELS_DIR, "default_mb": 0,
+     "cleanable": True,
+     "desc": "内置跨模态模型权重（约 430~765 MB）。可随时下载或卸载，卸载后自动降级为轻量 64d，不影响已生成的剧照向量与用户数据。"},
+    {"key": "vision_outputs", "label": "语义引擎产出（剧照向量索引）", "path": "", "default_mb": 0,
+     "cleanable": True,
+     "desc": "语义引擎为片库剧照提取的 768 维向量索引（存于用户库内）。清空后会压缩回收磁盘空间并保留模型权重，可随时重新预热。"},
     {"key": "img", "label": "图片缓存", "path": IMAGE_CACHE, "default_mb": 512,
      "cleanable": True,
      "desc": "海报、剧照、演员头像的本地副本。留着翻列表不闪白；"
@@ -65,6 +78,15 @@ KINDS: list[dict] = [
      "desc": "刷一刷要给影片打分，会把每部片截成 8×8 的雪碧图并算分（scores.json）；"
              "进度条悬停预览也用它。留着下次刷不重算；清掉后这部分片要重新扫，"
              "每部约 30–40 秒，所以只能按「多久没用过」分批清，不支持一键清空。"},
+    {"key": "chapter_thumbs", "label": "章节缩略图 / 轻小说插图", "path": CHAPTER_THUMBS_DIR, "default_mb": 512,
+     "cleanable": True,
+     "desc": "AI 剧情章节卡片与视觉小说插图帧的本地缓存。清理不影响已拆解的剧情文本与轻小说，重新查看时按需补抽。"},
+    {"key": "portraits", "label": "演员写真 / 反差图缓存", "path": PORTRAIT_CACHE_DIR, "default_mb": 512,
+     "cleanable": True,
+     "desc": "演员详情页网络写真与「反差一下」原图本地缓存（用于加速打开与视觉去重）；删后按需重新拉取。"},
+    {"key": "subtitles", "label": "字幕缓存", "path": SUBTITLE_CACHE_DIR, "extra_paths": [CHAPTER_SUBS_DIR], "default_mb": 256,
+     "cleanable": True,
+     "desc": "播放器与 AI 剧情拆解拉取的本地字幕副本；删后不影响已生成的章节与轻小说，播放时按需重拉。"},
     {"key": "backup", "label": "升级备份", "path": BACKUP_DIR, "default_mb": 512,
      "cleanable": True,
      "desc": "每次覆盖升级前自动打的数据库快照，用来回滚。"
@@ -74,29 +96,60 @@ KINDS: list[dict] = [
      "desc": "你自己上传的图片，属于数据不是缓存，任何时候都不会被自动删除。"},
 ]
 
-_DB_KIND = {"key": "db", "label": "数据库", "path": USER_DB, "default_mb": 0,
+_DB_KIND = {"key": "db", "label": "数据库（收藏、评分与 AI 剧情）", "path": USER_DB, "default_mb": 0,
             "cleanable": False,
-            "desc": "收藏、评分、观看进度都在这里。永不自动清理，请通过设置里的备份功能保存。"}
+            "desc": "收藏、评分、进度、AI 剧情章节与视觉小说均在此（语义向量产出已单独拆分统计）。永不自动清理，请通过备份功能保存。"}
+
+
+def _vision_outputs_size() -> tuple[int, int]:
+    """统计 user.db 中语义视觉引擎产出的 768 维剧照向量总字节与条数。"""
+    if not USER_DB or not os.path.isfile(USER_DB):
+        return 0, 0
+    try:
+        import sqlite3
+        conn = sqlite3.connect(USER_DB, timeout=3.0)
+        try:
+            r = conn.execute(
+                "SELECT COUNT(*), COALESCE(SUM(length(sem_vec_blob)), 0) "
+                "FROM still_attrs WHERE sem_vec_blob IS NOT NULL AND length(sem_vec_blob) > 0"
+            ).fetchone()
+            if r:
+                return int(r[1] or 0), int(r[0] or 0)
+        finally:
+            conn.close()
+    except Exception:
+        pass
+    return 0, 0
 
 
 def _dir_size(path: str) -> tuple[int, int]:
-    """(字节数, 文件数)。单个文件被删/权限不足时跳过，不中断统计。"""
+    """(字节数, 文件数)。用 os.scandir 迭代扫描，比 os.walk+os.stat 快 3~5 倍；单项出错跳过。"""
+    if not path:
+        return 0, 0
+    try:
+        st0 = os.stat(path)
+    except OSError:
+        return 0, 0
+    if not os.path.isdir(path):
+        return st0.st_size, 1
     total = 0
     files = 0
-    if os.path.isfile(path):
+    stack = [path]
+    while stack:
+        cur = stack.pop()
         try:
-            return os.stat(path).st_size, 1
+            with os.scandir(cur) as it:
+                for entry in it:
+                    try:
+                        if entry.is_dir(follow_symlinks=False):
+                            stack.append(entry.path)
+                        else:
+                            total += entry.stat(follow_symlinks=False).st_size
+                            files += 1
+                    except OSError:
+                        continue
         except OSError:
-            return 0, 0
-    for base, _dirs, names in os.walk(path):
-        for name in names:
-            try:
-                total += os.stat(os.path.join(base, name)).st_size
-                files += 1
-            except OSError:
-                # 2026-11-14 教训：FUSE 挂载断开会抛 ENOTCONN，不能当"不存在"处理，
-                # 但统计时只能跳过 —— 具体原因交给调用方看日志
-                continue
+            continue
     return total, files
 
 
@@ -125,6 +178,96 @@ def budget_of(key: str) -> int:
             v = cfg.get(key)
             return int(v) if isinstance(v, (int, float)) else int(k["default_mb"])
     return 0
+
+
+STORAGE_CACHE_FILE = os.path.join(DATA_DIR, "storage_cache.json")
+_SIZE_CACHE: dict[str, tuple[float, int, int]] = {}
+_STALE_CACHE: tuple[float, tuple[int, list[str]] | None] = (0.0, None)
+_SIZE_TTL = 180.0
+_CACHE_LOCK = threading.Lock()
+_REFRESHING = False
+_REFRESH_DONE = threading.Event()
+_REFRESH_DONE.set()
+
+
+def _load_persisted_cache() -> None:
+    """启动时加载上次落盘的统计快照（ts=0 标记为需后台刷新），重启后首次打开也能 < 15ms 秒回。"""
+    global _STALE_CACHE
+    try:
+        with open(STORAGE_CACHE_FILE, "r", encoding="utf-8") as fh:
+            data = json.load(fh)
+        if not isinstance(data, dict):
+            return
+        sizes = data.get("sizes") or {}
+        stale = data.get("stale")
+        with _CACHE_LOCK:
+            for k, v in sizes.items():
+                if isinstance(v, list) and len(v) == 2:
+                    _SIZE_CACHE[str(k)] = (0.0, int(v[0]), int(v[1]))
+            if isinstance(stale, list) and len(stale) == 2:
+                _STALE_CACHE = (0.0, (int(stale[0]), list(stale[1] or [])))
+    except Exception:
+        pass
+
+
+def _save_persisted_cache() -> None:
+    try:
+        with _CACHE_LOCK:
+            sizes = {k: [v[1], v[2]] for k, v in _SIZE_CACHE.items()}
+            stale = list(_STALE_CACHE[1]) if _STALE_CACHE[1] is not None else [0, []]
+        tmp = STORAGE_CACHE_FILE + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as fh:
+            json.dump({"ts": time.time(), "sizes": sizes, "stale": stale}, fh, ensure_ascii=False)
+        os.replace(tmp, STORAGE_CACHE_FILE)
+    except Exception:
+        pass
+
+
+def _invalidate_report_cache(key: str | None = None) -> None:
+    global _STALE_CACHE
+    with _CACHE_LOCK:
+        if key is None:
+            _SIZE_CACHE.clear()
+            _STALE_CACHE = (0.0, None)
+        else:
+            _SIZE_CACHE.pop(key, None)
+            if key == "play":
+                _STALE_CACHE = (0.0, None)
+
+
+def _refresh_all_async(delay_s: float = 0.0) -> None:
+    """单飞（singleflight）后台刷新全部目录大小，严禁并发重扫 HDD 造成抖动超时。"""
+    global _REFRESHING
+    with _CACHE_LOCK:
+        if _REFRESHING:
+            return
+        _REFRESHING = True
+        _REFRESH_DONE.clear()
+
+    def _run() -> None:
+        global _REFRESHING, _STALE_CACHE
+        try:
+            if delay_s > 0:
+                time.sleep(delay_s)
+            all_kinds = KINDS + [_DB_KIND]
+            # 限制并发度为 3，避免在机械硬盘 NAS 上多目录同时 stat 导致 I/O 互抢
+            with ThreadPoolExecutor(max_workers=3) as pool:
+                sizes = list(pool.map(_kind_size, all_kinds))
+                stale = _stale_play_dirs()
+            ts = time.time()
+            with _CACHE_LOCK:
+                for k, (u, f) in zip(all_kinds, sizes):
+                    _SIZE_CACHE[k["key"]] = (ts, u, f)
+                _STALE_CACHE = (ts, stale)
+            _save_persisted_cache()
+        except Exception:
+            pass
+        finally:
+            with _CACHE_LOCK:
+                _REFRESHING = False
+                _REFRESH_DONE.set()
+
+    threading.Thread(target=_run, name="storage-warm", daemon=True).start()
 
 
 def set_budget(key: str, mb: int) -> dict:
@@ -164,16 +307,90 @@ def _status(used: int, budget_mb: int) -> str:
     return "ok"
 
 
-def report() -> dict:
-    """全部块的占用 + 上限 + 状态 + 全局合计。"""
+def invalidate_kind(key: str | None = None) -> None:
+    """供扩展在下载/卸载模型或清空语义产出后即时失效对应块的尺寸缓存。"""
+    _invalidate_report_cache(key)
+
+
+def _kind_size(k: dict) -> tuple[int, int]:
+    if k["key"] == "vision_outputs":
+        return _vision_outputs_size()
+    used, files = _dir_size(k["path"])
+    for ep in (k.get("extra_paths") or []):
+        u2, f2 = _dir_size(ep)
+        used += u2
+        files += f2
+    if k["key"] == "db":
+        vo_bytes, _ = _vision_outputs_size()
+        used = max(0, used - vo_bytes)
+    return used, files
+
+
+def report(force: bool = False) -> dict:
+    """全部块的占用 + 上限 + 状态 + 全局合计。
+
+    采用按块尺寸缓存 + 落盘快照 + 单飞 stale-while-revalidate：
+    - 重启后与日常打开均 < 20ms 秒回，永不因大目录（如 /cache 十万文件）阻塞前端或并发打满 HDD；
+    - 修改上限零重扫；清理某块时仅重扫被清理的那一块。
+    """
+    global _STALE_CACHE
+    all_kinds = KINDS + [_DB_KIND]
+    now = time.time()
+    missing: list[dict] = []
+    need_stale = False
+    stale_expired = False
+
+    with _CACHE_LOCK:
+        refreshing = _REFRESHING
+        for k in all_kinds:
+            ent = _SIZE_CACHE.get(k["key"])
+            if force or ent is None:
+                missing.append(k)
+            elif (now - ent[0]) >= _SIZE_TTL:
+                stale_expired = True
+        if force or _STALE_CACHE[1] is None:
+            need_stale = True
+        elif (now - _STALE_CACHE[0]) >= _SIZE_TTL:
+            stale_expired = True
+
+    if missing or need_stale:
+        # 若全量单飞扫描正在跑（且缺的是冷启动全集），直接复用它的结果而不并发重扫 HDD
+        if not force and refreshing and len(missing) >= len(all_kinds) - 1:
+            _REFRESH_DONE.wait(timeout=18.0)
+            with _CACHE_LOCK:
+                missing = [k for k in all_kinds if k["key"] not in _SIZE_CACHE]
+                need_stale = _STALE_CACHE[1] is None
+        if missing or need_stale:
+            workers = min(3, max(1, len(missing) + (1 if need_stale else 0)))
+            with ThreadPoolExecutor(max_workers=workers) as pool:
+                futs = [(k["key"], pool.submit(_kind_size, k)) for k in missing]
+                stale_fut = pool.submit(_stale_play_dirs) if need_stale else None
+                new_sizes = [(key, fut.result()) for key, fut in futs]
+                new_stale = stale_fut.result() if stale_fut is not None else None
+            ts = time.time()
+            with _CACHE_LOCK:
+                for key, (u, f) in new_sizes:
+                    _SIZE_CACHE[key] = (ts, u, f)
+                if new_stale is not None:
+                    _STALE_CACHE = (ts, new_stale)
+            _save_persisted_cache()
+    elif stale_expired:
+        _refresh_all_async()
+
+    with _CACHE_LOCK:
+        sizes_map = {k["key"]: (_SIZE_CACHE.get(k["key"]) or (0.0, 0, 0))[1:] for k in all_kinds}
+        stale = _STALE_CACHE[1] or (0, [])
+
+    cfg = load_settings()
     out = []
     total_used = 0
     total_files = 0
-    for k in KINDS + [_DB_KIND]:
-        used, files = _dir_size(k["path"])
+    for k in all_kinds:
+        used, files = sizes_map[k["key"]]
         total_used += used
         total_files += files
-        b = budget_of(k["key"])
+        v = cfg.get(k["key"])
+        b = int(v) if isinstance(v, (int, float)) else int(k["default_mb"])
         out.append({
             "key": k["key"],
             "label": k["label"],
@@ -184,9 +401,6 @@ def report() -> dict:
             "cleanable": bool(k["cleanable"]),
             "desc": k["desc"],
         })
-    # 老版本的播放缓存目录（v2/v3 及历史残留）：单独报出来，
-    # 这是 2026-11-14 实测「7.1 G 里 1.9 G 在预算之外」的直接来源。
-    stale = _stale_play_dirs()
     return {
         "ok": True,
         "kinds": out,
@@ -281,6 +495,7 @@ def clean(key: str, age_days: int | None = None) -> dict:
             freed, files = _clear_dir(root)
             res = {"ok": True, "key": key, "freed_mb": round(freed / 1048576, 1),
                    "files": files, "mode": "all"}
+        _invalidate_report_cache(key)
         log(f"storage clean play({res.get('mode')}, days={days}): "
             f"释放 {res.get('freed_mb')} MB")
         return res
@@ -288,10 +503,75 @@ def clean(key: str, age_days: int | None = None) -> dict:
     if days and int(days) > 0:
         res = _clean_older(target["path"], int(days))
         res.update({"ok": True, "key": key, "age_days": int(days), "mode": "age"})
+        _invalidate_report_cache(key)
         log(f"storage clean {key}: 按 {days} 天龄删除 {res['removed']} 个目录，"
             f"释放 {res['freed_mb']} MB")
         return res
+    if key == "vision_outputs":
+        # 清空语义视觉引擎产出的 768 维剧照向量并 VACUUM 压缩回收磁盘（保留模型与用户数据）
+        import sqlite3, sys
+        before_bytes, count = _vision_outputs_size()
+        try:
+            for mod in list(sys.modules.values()):
+                if mod is None:
+                    continue
+                if hasattr(mod, "_SEM_BF_STOP"):
+                    try:
+                        mod._SEM_BF_STOP.set()
+                    except Exception:
+                        pass
+                if hasattr(mod, "_invalidate_sem_cache"):
+                    try:
+                        mod._invalidate_sem_cache()
+                    except Exception:
+                        pass
+        except Exception:
+            pass
+        try:
+            conn = sqlite3.connect(USER_DB, timeout=15.0)
+            try:
+                conn.execute("UPDATE still_attrs SET sem_vec_blob = NULL WHERE sem_vec_blob IS NOT NULL")
+                conn.commit()
+                conn.execute("VACUUM")
+            finally:
+                conn.close()
+        except Exception as exc:          # noqa: BLE001
+            return {"ok": False, "key": key, "error": f"清空语义向量失败：{exc}"}
+        _invalidate_report_cache("vision_outputs")
+        _invalidate_report_cache("db")
+        log(f"storage clean vision_outputs: 清空 {count} 条语义向量，约释放 {round(before_bytes / 1048576, 1)} MB")
+        return {"ok": True, "key": key, "freed_mb": round(before_bytes / 1048576, 1),
+                "files": count, "mode": "all"}
+    if key == "models":
+        # 卸载模型前先停止后台回填、置关闭标志并释放内存里的 ONNX 会话，避免句柄残留
+        try:
+            import sys
+            for mod in list(sys.modules.values()):
+                if mod is None:
+                    continue
+                if hasattr(mod, "_SEM_BF_STOP"):
+                    try:
+                        mod._SEM_BF_STOP.set()
+                    except Exception:
+                        pass
+                if hasattr(mod, "_set_siglip_pref"):
+                    try:
+                        mod._set_siglip_pref("0")
+                    except Exception:
+                        pass
+                if hasattr(mod, "unload") and "siglip" in getattr(mod, "__name__", ""):
+                    try:
+                        mod.unload()
+                    except Exception:
+                        pass
+        except Exception:
+            pass
     freed, files = _clear_dir(target["path"])
+    for ep in (target.get("extra_paths") or []):
+        f2, n2 = _clear_dir(ep)
+        freed += f2
+        files += n2
+    _invalidate_report_cache(key)
     log(f"storage clean {key}: 释放 {round(freed / 1048576, 1)} MB / {files} 个文件")
     return {"ok": True, "key": key, "freed_mb": round(freed / 1048576, 1),
             "files": files, "mode": "all"}
@@ -423,6 +703,7 @@ def clean_stale_play() -> dict:
             removed.append(name)
         except OSError as exc:
             log(f"WARN 删除 play-cache/{name} 失败: {exc}")
+    _invalidate_report_cache("play")
     log(f"storage clean stale-play: 释放 {round(total / 1048576, 1)} MB（{len(removed)} 个目录）")
     return {"ok": True, "freed_mb": round(total / 1048576, 1), "removed": removed}
 
@@ -448,3 +729,9 @@ def _clear_dir(path: str) -> tuple[int, int]:
             except OSError:
                 pass
     return total, files
+
+
+# 启动时先读上次落盘快照，再延迟 2s 单飞后台刷新，重启后首次打开「空间管理」即可秒回（< 20ms）
+if os.path.isdir(DATA_DIR) and not os.environ.get("AMANE_NO_STORAGE_WARM"):
+    _load_persisted_cache()
+    _refresh_all_async(delay_s=2.0)

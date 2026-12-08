@@ -36,7 +36,7 @@ COMPILED = [(name, re.compile(pat), desc) for name, pat, desc in PATTERNS]
 
 # 明显是占位符或模板变量的行，跳过
 PLACEHOLDER = re.compile(
-    r"(?:replace[-_]|your[-_]|example\.|<[^>]+>|\$\{|\{\$|placeholder|TODO|xxx+|dummy|sample)",
+    r"(?:replace[-_]|your[-_]|example\.|<[^>]+>|\$\{|\{\$|placeholder|TODO|xxx+|dummy|sample|__CLEAR__)",
     re.IGNORECASE)
 
 SKIP_FILES = {"tools/scan_secrets.py"}  # 自身含规则字面量
