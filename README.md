@@ -8,7 +8,7 @@
 
 <p>
   <strong>面向 HarmonyOS NEXT 的原生 Amane 媒体库客户端</strong><br>
-  自然语言搜索 · 视觉画廊 · 剧情小说 · 共演甄选 · 自动补字幕 · mpv 硬解播放
+  自然语言搜索 · 视觉画廊 · 剧情小说 · 高级筛选 · 自动补字幕 · mpv 硬解播放
 </p>
 
 <p>
@@ -36,21 +36,21 @@
   <tr>
     <td width="50%" valign="top">
       <strong>✦ 怎么都能找到想看的</strong><br>
-      <strong>自然语言搜索</strong>（<code>3.0</code>）、<strong>视觉画廊与以图找相似</strong>（<code>3.0</code>），加上共演甄选、筛选抽卡、滑卡选片与刷一刷——认真找或随便逛都顺手。
+      <strong>自然语言搜索</strong>（<code>3.0</code>）、<strong>视觉画廊与以图找相似</strong>（<code>3.0</code>），配上高级筛选、筛选抽卡、滑卡选片与刷一刷——不管认真找还是随便逛，各种选片姿势都接得住。
     </td>
     <td width="50%" valign="top">
       <strong>✦ 看得懂，也播得顺</strong><br>
-      <strong>按字幕拆剧情章节与「只看剧情」</strong>（<code>3.0</code>）、<strong>改写成带分镜的视觉小说</strong>（<code>3.0</code>）；全库双源自动补字幕（支持外语中译），详情页原地 mpv 硬解起播。
+      <strong>剧情章节拆解</strong>（<code>3.0</code>）按幕直跳、可开「只看剧情」，还能<strong>生成带分镜的视觉小说</strong>（<code>3.0</code>）；全库自动补译中文字幕，播控顺手——倍速、锁屏、比例、手势调光调音、字幕偏移与进度续播一应俱全。
     </td>
   </tr>
   <tr>
     <td width="50%" valign="top">
-      <strong>✦ 围绕演员深入逛</strong><br>
-      <strong>演员新作与缺片追更雷达</strong>（<code>3.0</code>）、<strong>写真 / 剧照一键反差翻转</strong>与造型衣橱（<code>3.0</code>）；按身材年龄筛演员墙，作品直接标「出演 N 岁」。
+      <strong>✦ 独爱某位演员？那就逛个透</strong><br>
+      <strong>新作与缺片追更雷达</strong>（<code>3.0</code>）一眼清点漏收，<strong>写真 / 剧照一键反差翻转</strong>与造型衣橱（<code>3.0</code>）换着看；演员墙按身材年龄随手筛，每部作品直接标「出演 N 岁」。
     </td>
     <td width="50%" valign="top">
       <strong>✦ 越用越像自己的片库</strong><br>
-      <strong>一片一色氛围光</strong>（<code>3.0</code>）、我的口味画像、自建清单与稍后再看；随手截帧、弹幕、1–5 星锐评、观看统计、「从夯到拉」座次图与备份恢复。
+      <strong>随剧情自动提炼桥段标签</strong>（<code>3.0</code>）与<strong>一片一色氛围光</strong>（<code>3.0</code>），搭配我的口味、自建清单与稍后再看；截帧、弹幕、1–5 星锐评、观看统计、「从夯到拉」与备份恢复都在。
     </td>
   </tr>
 </table>
@@ -150,9 +150,9 @@
       <strong>⑪ 我的口味与滑卡选片</strong>　按自己的片库算口味，「更懂我 / 均衡 / 多惊喜」加探索滑杆随便调；推荐页、媒体库和稍后再看都能直接滑卡挑片。
     </td>
     <td width="50%" valign="top">
-      <img src="docs/screenshots/cards/12-selection.png" width="100%" alt="甄选抽屉">
+      <img src="docs/screenshots/cards/12-selection.png" width="100%" alt="高级筛选">
       <br>
-      <strong>⑫ 甄选先圈范围</strong>　共演和高级筛选合在一起：演员、导演、标签、系列、制片商一起下条件，结果里还能再搜，俗称也能命中。
+      <strong>⑫ 高级筛选先圈范围</strong>　共演检索和多维筛选合在一起：演员、导演、标签、系列、制片商一起下条件，结果里还能再搜，俗称也能命中。
     </td>
   </tr>
   <tr>
