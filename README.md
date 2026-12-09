@@ -36,17 +36,17 @@
   <tr>
     <td width="50%" valign="top">
       <strong>✦ 怎么都能找到想看的</strong><br>
-      心里有想法，用<strong>自然语言搜索</strong>（<code>3.0</code>）和高级筛选精准定位；没主意，就逛<strong>视觉画廊与以图找相似</strong>（<code>3.0</code>），或者看随机剧照瀑布流、像刷短视频一样划片段、左右滑卡挑片——认真找、随便逛，满足你的各种选片姿势。
+      心里有想法，用<strong>自然语言搜索</strong>（<code>3.0</code>）和高级筛选精准定位；没主意，就逛<strong>AI 剧照画廊与以图找相似</strong>（<code>3.0</code>），或者看随机剧照瀑布流、进负一屏像刷短视频一样划片段、左右滑卡挑片——认真找、随便逛，满足你的各种选片姿势。
     </td>
     <td width="50%" valign="top">
       <strong>✦ 看得懂，也播得顺</strong><br>
-      有字幕就能<strong>拆出剧情章节</strong>（<code>3.0</code>），点哪幕从哪秒播，播放时可开「只看剧情」，还能<strong>生成带分镜的视觉小说</strong>（<code>3.0</code>）；缺字幕也不用自己翻站找，自动筛出片库里缺中字的影片，去多个字幕站按时长和中文匹配度打分挑最优（只有外语还能顺手译成中文）；播控同样详尽，倍速、锁屏、比例、手势调光调音、字幕微调与续播一应俱全。
+      根据字幕<strong>拆出剧情章节</strong>（<code>3.0</code>）按幕选看，还能<strong>改写成带分镜的视觉小说</strong>（<code>3.0</code>）；缺字幕也不用一个个翻站对时长，自动筛出缺中字的影片，去多个字幕站按时长和中文完整度打分挑最优（只有外语还能顺手译成中文）；播控同样详尽，倍速、锁屏、比例、手势调光调音、字幕微调与续播一应俱全。
     </td>
   </tr>
   <tr>
     <td width="50%" valign="top">
       <strong>✦ 围绕演员深入逛</strong><br>
-      独爱某位演员？<strong>追更雷达</strong>（<code>3.0</code>）自动清点她的新作与片库缺片，<strong>写真 / 剧照一键反差翻转</strong>与造型衣橱（<code>3.0</code>）按风格换着翻；演员墙按身材年龄随手筛，每部作品还标着出演时的年龄——翻翻 18 岁和 28 岁的她有何不一样。
+      独爱某位演员？<strong>追更雷达</strong>（<code>3.0</code>）一眼清点她有哪些作品还没收齐、最近又发了什么新作，<strong>写真 / 剧照一键反差翻转</strong>与造型衣橱（<code>3.0</code>）按风格换着翻；演员墙按身材年龄随手筛，每部作品还标着出演时的年龄——翻翻 18 岁和 28 岁的她有何不一样。
     </td>
     <td width="50%" valign="top">
       <strong>✦ 越用越像自己的片库</strong><br>
@@ -56,7 +56,7 @@
 </table>
 
 <p align="center">
-  不止于此，更多功能，等你上手发现 —— <a href="#有趣的功能"><strong>往下看还有哪些 ↓</strong></a>
+  不止于此，更多功能，等你上手发现 —— <a href="#亮点功能"><strong>往下看还有哪些 ↓</strong></a>
 </p>
 
 ## 快速开始
@@ -82,7 +82,7 @@
 
 前提三条：服务端能访问 `github.com`；数据目录可写；服务端已在当前主版本镜像上。
 
-## 有趣的功能
+## 亮点功能
 
 <sub>截图取自作者自建媒体库；封面、横幅与剧照已打码，演员头像保留原样。</sub>
 
@@ -91,116 +91,116 @@
     <td width="50%" valign="top">
       <img src="docs/screenshots/cards/01-smart-search.png" width="100%" alt="自然语言搜索">
       <br>
-      <strong>① 自然语言搜索</strong>　只记得脑子里的画面和要求、记不清番号或标签正名？直接输入「学生制服 黑丝 不要合集」就行；搜太严了，点掉顶部解析出的词条立刻放宽，不用重打字。
+      <strong>① 自然语言搜索</strong>　只记得脑子里的场景和条件、记不清番号或标签？用日常说法就能搜（比如「学生制服 黑丝 不要合集」）。顶部会透明展示 AI 把你的话拆成了哪些条件，哪条过严点 <code>✕</code> 就能放宽；结果页底部还会自动给出联想词，顺着继续挖同类型好片。
     </td>
     <td width="50%" valign="top">
-      <img src="docs/screenshots/cards/02-chapters-player.png" width="100%" alt="剧情章节与只看剧情">
+      <img src="docs/screenshots/cards/02-chapters-player.png" width="100%" alt="剧情章节与按幕播放">
       <br>
-      <strong>② 剧情章节与只看剧情</strong>　有字幕就能按时间轴拆出每一幕，详情页点哪幕从哪秒播；播放时进度条按幕分段，开「只看剧情」自动跳过高能段，想回头一键折返。
-    </td>
-  </tr>
-  <tr>
-    <td width="50%" valign="top">
-      <img src="docs/screenshots/cards/03-story-mode.png" width="100%" alt="视觉小说">
-      <br>
-      <strong>③ 把有剧情的片子读成小说</strong>　不想直接开播，或想睡前单手过一遍剧情？一键把有字幕的片子改写成带电影分镜的图文小说，六种口吻随便切；长按插图直跳正片那一秒，也能导出单文件 HTML 离线保存。
-    </td>
-    <td width="50%" valign="top">
-      <img src="docs/screenshots/cards/04-home-deck.png" width="100%" alt="首页发现舱与一片一色">
-      <br>
-      <strong>④ 打开就能逛，一片一色</strong>　首页一屏直接切每日推荐、视觉画廊和剧情桥段，每次打开都能顺着不同心情开逛；点进任意影片，详情背景自动取这部片的画面色调透出氛围光。
+      <strong>② 剧情章节与按幕播放</strong>　片子太长找不到想看的那一段？根据字幕时间轴自动拆出剧情摘要、章节和 <code># 桥段</code> 标签，像看目录一样按章节选幕播放；播放时进度条按幕分段，还能打开「只看剧情」跳过高能段、专心过一遍故事。
     </td>
   </tr>
   <tr>
     <td width="50%" valign="top">
-      <img src="docs/screenshots/cards/05-gallery-similar.png" width="100%" alt="剧照画廊与以图找相似">
+      <img src="docs/screenshots/cards/03-story-mode.png" width="100%" alt="把影片读成带分镜的小说">
       <br>
-      <strong>⑤ 逛画廊，以图找相似</strong>　按画面风格翻剧照，片库越大长出的主题越多，也能自己建；看到对眼的图，长按就能在全库找类似画面。
+      <strong>③ 把影片读成带分镜的小说</strong>　不方便放视频，或想细品文字里的剧情与张力？把有剧情的影片改写成图文小说，一边读文字里的剧情与亲密戏，一边对照关键电影分镜；还能切换六种不同的写作风格，长按插图跳回正片对应一幕，也支持导出单文件 HTML 离线保存。
+    </td>
+    <td width="50%" valign="top">
+      <img src="docs/screenshots/cards/04-home-deck.png" width="100%" alt="一片一色与鸿蒙液态玻璃">
+      <br>
+      <strong>④ 一片一色与鸿蒙液态玻璃</strong>　不想对着千篇一律的黑底白字列表看片？详情页背景会根据每部影片的画面色调自动透出专属氛围光，搭配半透明液态玻璃顶栏与悬浮播控、8 套低眩光深色主题，每点开一部片都有自己的影院观感。
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top">
+      <img src="docs/screenshots/cards/05-gallery-similar.png" width="100%" alt="AI 剧照画廊与以图找相似">
+      <br>
+      <strong>⑤ AI 剧照画廊与以图找相似</strong>　靠文字标签翻片太干巴？内置视觉引擎会读懂片库里的每一张剧照，按画面风格自动归类成主题画廊（片库越大解锁的主题越多，也能自建）；看到对眼的画面，长按就能在全库跨片找相似构图与氛围。
     </td>
     <td width="50%" valign="top">
       <img src="docs/screenshots/cards/06-actor-contrast.png" width="100%" alt="演员写真与剧照反差">
       <br>
-      <strong>⑥ 写真与剧照，一键看反差</strong>　在演员页正面先看清爽写真，点一下「反差一下」，整面墙立刻 3D 翻成全宽影院剧照；往下还能按校园、职场、和风等造型衣橱直接翻她的代表作。
+      <strong>⑥ 写真与剧照，一键看反差</strong>　逛演员页既想看清爽生活写真，又想翻她的作品剧照？正面先看两列写真与海报，点「反差一下」整面墙 3D 翻成全宽影院剧照；往下还能按校园、职场、和风等造型衣橱翻她的代表作。
     </td>
   </tr>
   <tr>
     <td width="50%" valign="top">
-      <img src="docs/screenshots/cards/07-radar.png" width="100%" alt="演员发售雷达">
+      <img src="docs/screenshots/cards/07-radar.png" width="100%" alt="演员追更与漏收清点">
       <br>
-      <strong>⑦ 演员新作追更与缺片清点</strong>　不用再隔三差五跑外站翻新作：关注喜欢的演员，即将发售、最近新作和库里漏收一眼清点；合集和 VR 自动挡在噪音箱里，误判也能一键标回正片。
+      <strong>⑦ 演员追更与漏收清点</strong>　喜欢一位演员，总想知道她还有哪些作品自己没收齐、最近又发了什么新作？关注后自动比对本地片库，列出即将发售、近期新作和历史缺片，顺手算出收集进度；合集和 VR 自动挡进噪音箱，误判也能标回正片。
     </td>
     <td width="50%" valign="top">
-      <img src="docs/screenshots/cards/08-shorts-v3.png" width="100%" alt="刷一刷">
+      <img src="docs/screenshots/cards/08-shorts-v3.png" width="100%" alt="负一屏刷短视频式挑片">
       <br>
-      <strong>⑧ 像刷短视频一样挑片</strong>　首页右滑，一条一个片段上下划着看；左上角随时切「随心 / 剧情优先 / 高能直达」，自带字幕；看到心仪片段点红心留进本机「我的喜爱」，和正片收藏分开。
+      <strong>⑧ 负一屏：像刷短视频一样挑片</strong>　没想好今晚看哪部，又懒得一部部点开拉进度条？首页右滑进负一屏，把片库变成一条一条的精彩片段上下划着看，几秒钟凭画面决定看不看；能按心情切「随心 / 剧情优先 / 高能直达」三种节奏，自带字幕，喜欢的片段点红心单独留在本机。
     </td>
   </tr>
   <tr>
     <td width="50%" valign="top">
-      <img src="docs/screenshots/cards/09-subtitles.png" width="100%" alt="字幕自动补与翻译">
+      <img src="docs/screenshots/cards/09-subtitles.png" width="100%" alt="自动找最合适的字幕">
       <br>
-      <strong>⑨ 自动找最合适的字幕</strong>　缺中文字幕不用自己翻站对时长：自动筛出片库里缺中字的影片，去多个字幕站按时长与中文匹配度打分挑最优（进度看得见也能取消）；只找到日/韩/英外语字幕时，还能顺手译成简体中文。
+      <strong>⑨ 自动找最合适的字幕</strong>　片库攒了一堆生肉，手动翻站找字幕既费时间、又常碰到时间轴对不上或残缺版？自动筛出缺中字的影片，去多个字幕站按时长吻合度与中文完整度打分挑出最优一份（任务进度可见可取消）；只找到日/韩/英外语字幕时，还能顺手译成简体中文。
     </td>
     <td width="50%" valign="top">
       <img src="docs/screenshots/cards/10-ai-control.png" width="100%" alt="AI 接口配置与空间管理">
       <br>
-      <strong>⑩ AI 自己配，费用和空间都有底</strong>　担心 AI 失控烧钱或模型占满硬盘？「我的」里单独配自己的 API，每日拆解片数和 token 都有硬上限，随时一键急停；视觉模型和索引在空间管理里分开看、分开清。
+      <strong>⑩ AI 自己配，费用和空间都有底</strong>　担心 AI 在后台失控烧钱，或视觉模型占满硬盘？在「我的」里单独配自己的 API，每日拆解片数和 token 都有硬上限，一键就能急停；视觉模型权重和剧照索引在空间管理里分开统计、各自清理。
     </td>
   </tr>
   <tr>
     <td width="50%" valign="top">
-      <img src="docs/screenshots/cards/11-taste.png" width="100%" alt="我的口味与滑卡选片">
+      <img src="docs/screenshots/cards/11-taste.png" width="100%" alt="我的口味与滑卡挑片">
       <br>
-      <strong>⑪ 我的口味与滑卡挑片</strong>　按你自己的片库和观影记录算出口味画像，想要稳妥还是多点惊喜随便调；推荐页、媒体库和稍后再看都能左滑略过、右滑收下，快速定今晚看哪部。
+      <strong>⑪ 我的口味与滑卡挑片</strong>　片库越大越容易有选择困难？根据你的收藏和观看习惯算出口味画像，想要稳妥合胃口还是多些新鲜感都能调；推荐页、媒体库和稍后再看还能左滑略过、右滑收下，像翻卡片一样快速定下今晚那一部。
     </td>
     <td width="50%" valign="top">
-      <img src="docs/screenshots/cards/12-selection.png" width="100%" alt="高级筛选">
+      <img src="docs/screenshots/cards/12-selection.png" width="100%" alt="多维高级筛选与共演检索">
       <br>
-      <strong>⑫ 高级筛选先圈范围</strong>　共演检索和多维筛选合在一起：演员、导演、标签、系列、制片商一起下条件，结果里还能再搜，俗称也能命中。
+      <strong>⑫ 多维高级筛选与共演检索</strong>　想找某两位演员的共演作品，或按「固定导演 + 指定人数 + 多标签」精准组合找片，普通单维分类根本办不到？把共演检索和多维条件收进同一面板，演员、导演、标签、系列、制片商任意叠加，筛出的结果还能继续二次搜索，俗称也能命中。
     </td>
   </tr>
   <tr>
     <td width="50%" valign="top">
-      <img src="docs/screenshots/cards/13-gacha.png" width="100%" alt="筛选后抽卡">
+      <img src="docs/screenshots/cards/13-gacha.png" width="100%" alt="随机剧照瀑布流">
       <br>
-      <strong>⑬ 随机剧照瀑布流（抽卡）</strong>　翻腻文字列表时一键切进随机剧照墙——卡池跟着你的筛选条件走，画质、字幕、年份、评分、状态全算进去，看到对眼的画面直接点进正片。
+      <strong>⑬ 随机剧照瀑布流（抽卡）</strong>　看腻了封面和文字列表？一键把当前列表切成随机剧照墙，卡池跟着你的筛选条件走，画质、字幕、年份、评分、状态全算进去，看上哪张画面点进去就能播。
     </td>
     <td width="50%" valign="top">
       <img src="docs/screenshots/cards/14-actors.png" width="100%" alt="演员墙与出演年龄">
       <br>
-      <strong>⑭ 演员墙与出演年龄</strong>　按身材、年龄、作品数挑人；详情页会标出出演时的年龄，点一下就能翻同龄片，女优 / 男优都支持。
+      <strong>⑭ 演员墙与出演年龄</strong>　按身材、年龄、作品数筛选演员墙，从熟悉的人一路翻完作品；详情页会标出演员拍这部片时的年龄，点一下就能翻出全库同龄作品，女优 / 男优都支持。
     </td>
   </tr>
   <tr>
     <td width="50%" valign="top">
-      <img src="docs/screenshots/cards/15-facets.png" width="100%" alt="分类与剧情桥段">
+      <img src="docs/screenshots/cards/15-facets.png" width="100%" alt="多维分类与剧情桥段">
       <br>
-      <strong>⑮ 分类与剧情桥段</strong>　标签、系列、导演、制片商和剧情桥段都在这儿；制片厂按番号前缀连着翻，片名、标签和封面在手机上就能改。
+      <strong>⑮ 多维分类与剧情桥段</strong>　标签、系列、导演、制片商，加上 3.0 随剧情提炼出的桥段墙，全在同一套版式里逛完；制片厂支持按番号前缀连着翻，片名、标签和封面在手机上就能改。
     </td>
     <td width="50%" valign="top">
-      <img src="docs/screenshots/cards/16-stats.png" width="100%" alt="观看统计与从夯到拉">
+      <img src="docs/screenshots/cards/16-stats.png" width="100%" alt="观看统计与五档座次图">
       <br>
-      <strong>⑯ 观看统计与五档座次图</strong>　看过多少部、最常几点看、偏爱哪类演员和标签一目了然（样本少时老实写「还在积累」）；个人评分还能一键排成「从夯到拉」五档座次图，筛完直接存相册。
+      <strong>⑯ 观看统计与五档座次图</strong>　想知道自己看过多少部、最爱在几点看片、哪位演员和哪类标签霸占榜首？观看统计把次数、时长、趋势和偏好一次画清；个人评分还能一键排成「从夯到拉」五档座次图，筛完存进相册留念。
     </td>
   </tr>
   <tr>
     <td width="50%" valign="top">
-      <img src="docs/screenshots/cards/17-highlights.png" width="100%" alt="时间点亮点与截帧">
+      <img src="docs/screenshots/cards/17-highlights.png" width="100%" alt="亮点抽帧与看片截帧">
       <br>
-      <strong>⑰ 时间点亮点与截帧</strong>　没拆剧情的片子也有均匀抽帧的亮点条，点哪张从哪秒播；看片随时截帧，收进剧照墙或存相册。
+      <strong>⑰ 亮点抽帧与看片截帧</strong>　还没拆出剧情章节的影片，也会按时间均匀抽出亮点缩略图，点哪张就从哪段开播；播放时遇到喜欢的画面也能一键截帧，收进剧照墙或存到相册。
     </td>
     <td width="50%" valign="top">
       <img src="docs/screenshots/cards/18-backup.png" width="100%" alt="首页自选与备份恢复">
       <br>
-      <strong>⑱ 首页自选与备份恢复</strong>　首页放哪几行自己定；收藏、评分和清单能打包带走，导入前先预览再挑，线上记录按番号匹配。
-    </td>
-  </tr>
-  <tr>
-    <td colspan="2" valign="top">
-      <sub>没有配图的三项：<strong>⑲ 播放体验</strong> 原地起播、三态窗口、横竖屏液态玻璃播控、左亮度右音量平滑调节、退出记进度；<strong>⑳ 弹幕与评价</strong> 评价留给整片，弹幕跟着文件走、留给那一刻；<strong>㉑ 1–5 星打分</strong> 列表按分排、按分筛，顺手留句锐评。</sub>
+      <strong>⑱ 首页自选与备份恢复</strong>　首页想先看哪几行、按什么范围展示，完全由自己排；收藏、评分和清单能打包备份，换机导入前先预览再挑，线上记录按番号自动对上，不怕折腾丢数据。
     </td>
   </tr>
 </table>
+
+- **详尽播控**：详情页原地起播，支持倍速、锁屏防误触、画面比例切换、左亮度右音量手势调节、外挂字幕时间轴微调与退出记进度。
+- **弹幕与评价**：整片感受写进评价，当下吐槽发成弹幕；弹幕按文件独立保存，不同版本不串时间轴。
+- **1–5 星打分**：随手打星留句锐评，列表可按评分排序与分段筛选。
+- ……
 
 ## 完善的基础功能
 
@@ -212,8 +212,8 @@
     <td width="25%" valign="top"><img src="docs/screenshots/cards/t04-detail.png" width="100%" alt="详情"><br><strong>详情</strong><br><sub>氛围光 · 章节</sub></td>
   </tr>
   <tr>
-    <td valign="top"><img src="docs/screenshots/cards/t05-stills.png" width="100%" alt="画廊"><br><strong>画廊</strong><br><sub>主题 · 找相似</sub></td>
-    <td valign="top"><img src="docs/screenshots/cards/t06-filter.png" width="100%" alt="筛选"><br><strong>筛选</strong><br><sub>想怎么筛就怎么筛</sub></td>
+    <td valign="top"><img src="docs/screenshots/cards/t05-stills.png" width="100%" alt="画廊"><br><strong>画廊</strong><br><sub>AI 主题 · 找相似</sub></td>
+    <td valign="top"><img src="docs/screenshots/cards/t06-filter.png" width="100%" alt="筛选"><br><strong>筛选</strong><br><sub>多维组合筛</sub></td>
     <td valign="top"><img src="docs/screenshots/cards/t07-search.png" width="100%" alt="搜索"><br><strong>搜索</strong><br><sub>自然语言 · 别名</sub></td>
     <td valign="top"><img src="docs/screenshots/cards/t08-player.png" width="100%" alt="播放器"><br><strong>播放器</strong><br><sub>mpv · 按幕跳播</sub></td>
   </tr>
@@ -222,23 +222,6 @@
 <sub>想看的先放进**稍后再看**，喜欢的分进自己的**清单**；这次没看完，下次接着看。</sub>
 
 <sub>多清单 · 稍后再看 · 自建标签与系列 · 手机编辑信息 · 8 套主题 · 列数可调 · 首页编排 · 空间管理 · 检查更新 · 设置分块 · 全矢量图标 · 导出日志</sub>
-
-## 播放链路
-
-<details>
-<summary>想看看它怎么播得顺？展开看播放链路</summary>
-
-<p><img src="assets/architecture.png" width="100%" alt="系统架构"></p>
-
-- **块缓存**：读过的块留在内存（默认 320MB），拖动回看不回源。
-- **并行预取**：提前读后续分段，网盘与冷区的首包更快。
-- **mpv 硬解**：左右拖进度（上滑可取消）、竖直平滑调亮度音量、0.75–2x 倍速、锁屏防误触、画面比例切换、退出记进度；拆过剧情的片子进度条按幕分段，支持「只看剧情」。
-- **悬浮液态玻璃控制层**：视频从栏下透出，小窗与展开面板统一样式。
-- **参数锁定**：旧配置自动重置；诊断行看缓存秒数，一眼分清网络还是解码。
-
-</details>
-
-- **外挂字幕**：同目录 / 手机导入 / URL / 在线搜索与一键自动补（外语字幕还能自动中译），去重并记住每部片的选择，支持播放中提前 / 延后时间轴；多种常见编码自动转 WebVTT。
 
 ## 文档
 
