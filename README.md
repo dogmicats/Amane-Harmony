@@ -36,21 +36,21 @@
   <tr>
     <td width="50%" valign="top">
       <strong>✦ 怎么都能找到想看的</strong><br>
-      <strong>自然语言搜索</strong>（<code>3.0</code>）、<strong>视觉画廊与以图找相似</strong>（<code>3.0</code>），配上高级筛选、筛选抽卡、滑卡选片与刷一刷——不管认真找还是随便逛，各种选片姿势都接得住。
+      心里有想法，用<strong>自然语言搜索</strong>（<code>3.0</code>）和高级筛选精准定位；没主意，就逛<strong>视觉画廊与以图找相似</strong>（<code>3.0</code>），或者抽卡、滑卡、刷一刷——认真找、随便逛，满足你的各种选片姿势。
     </td>
     <td width="50%" valign="top">
       <strong>✦ 看得懂，也播得顺</strong><br>
-      <strong>剧情章节拆解</strong>（<code>3.0</code>）按幕直跳、可开「只看剧情」，还能<strong>生成带分镜的视觉小说</strong>（<code>3.0</code>）；全库自动补译中文字幕，播控顺手——倍速、锁屏、比例、手势调光调音、字幕偏移与进度续播一应俱全。
+      有字幕就能<strong>拆出剧情章节</strong>（<code>3.0</code>），点哪幕从哪秒播，播放时可开「只看剧情」，还能<strong>生成带分镜的视觉小说</strong>（<code>3.0</code>）；没字幕就全库自动搜源、打分挑出最合适的中文字幕（只有外语还能顺手译成中文）；播控同样详尽，倍速、锁屏、比例、手势调光调音、字幕微调与续播一应俱全。
     </td>
   </tr>
   <tr>
     <td width="50%" valign="top">
       <strong>✦ 围绕演员深入逛</strong><br>
-      独爱某位演员？<strong>新作与缺片追更雷达</strong>（<code>3.0</code>）一眼清点漏收，<strong>写真 / 剧照一键反差翻转</strong>与造型衣橱（<code>3.0</code>）换着看；演员墙按身材年龄随手筛，每部作品还标着出演时的年龄——翻翻 18 岁和 28 岁的她有何不一样。
+      独爱某位演员？<strong>追更雷达</strong>（<code>3.0</code>）自动清点她的新作与片库缺片，<strong>写真 / 剧照一键反差翻转</strong>与造型衣橱（<code>3.0</code>）按风格换着翻；演员墙按身材年龄随手筛，每部作品还标着出演时的年龄——翻翻 18 岁和 28 岁的她有何不一样。
     </td>
     <td width="50%" valign="top">
       <strong>✦ 越用越像自己的片库</strong><br>
-      <strong>随剧情自动提炼桥段标签</strong>（<code>3.0</code>）与<strong>一片一色氛围光</strong>（<code>3.0</code>），搭配我的口味、自建清单与稍后再看；截帧、弹幕、1–5 星锐评、观看统计、「从夯到拉」与备份恢复都在。
+      <strong>随剧情自动提炼桥段标签</strong>（<code>3.0</code>），让片库越看越懂你的喜好；<strong>一片一色氛围光</strong>（<code>3.0</code>）让每部片透出自己的色调。搭配我的口味、自建清单、稍后再看，以及截帧、弹幕、1–5 星锐评、观看统计、「从夯到拉」与备份恢复，把每一次观看都留下来。
     </td>
   </tr>
 </table>
@@ -92,7 +92,7 @@
     <td width="50%" valign="top">
       <img src="docs/screenshots/cards/02-chapters-player.png" width="100%" alt="剧情章节与只看剧情">
       <br>
-      <strong>② 按幕看剧情</strong>　有字幕就能拆出每一幕，点哪幕从哪秒播；进度条按幕分段，开「只看剧情」自动跳过高能段，想回头随时跳回。
+      <strong>② 剧情章节与只看剧情</strong>　有字幕就能按时间轴拆出每一幕，详情页点哪幕从哪秒播；播放时进度条按幕分段，开「只看剧情」自动跳过高能段，想回头一键折返。
     </td>
   </tr>
   <tr>
@@ -135,7 +135,7 @@
     <td width="50%" valign="top">
       <img src="docs/screenshots/cards/09-subtitles.png" width="100%" alt="字幕自动补与翻译">
       <br>
-      <strong>⑨ 字幕自己找，外语还能译</strong>　全库体检、双源打分挑最优，进度看得见也能取消；只搜到日/韩/英字幕时，还能直接翻成简体中文。
+      <strong>⑨ 自动找最合适的字幕</strong>　没中文字幕不用再翻站对时长：全库体检、双源检索，按时长与中文密度打分挑出最优字幕（进度看得见也能取消）；只找到日/韩/英外语字幕时，还能顺手译成简体中文。
     </td>
     <td width="50%" valign="top">
       <img src="docs/screenshots/cards/10-ai-control.png" width="100%" alt="AI 接口配置与空间管理">
