@@ -35,7 +35,7 @@
 <table>
   <tr>
     <td width="50%" valign="top">
-      <strong>✦ 打白话搜全库</strong><br>
+      <strong>✦ 自然语言搜全库</strong><br>
       直接输「学生制服 黑丝 不要合集」，顶部词条点 <code>✕</code> 随时放宽，不用重打字。
     </td>
     <td width="50%" valign="top">
