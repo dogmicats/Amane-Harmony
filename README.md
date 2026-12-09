@@ -45,8 +45,8 @@
   </tr>
   <tr>
     <td width="50%" valign="top">
-      <strong>✦ 独爱某位演员？那就逛个透</strong><br>
-      <strong>新作与缺片追更雷达</strong>（<code>3.0</code>）一眼清点漏收，<strong>写真 / 剧照一键反差翻转</strong>与造型衣橱（<code>3.0</code>）换着看；演员墙按身材年龄随手筛，每部作品直接标「出演 N 岁」。
+      <strong>✦ 围绕演员深入逛</strong><br>
+      独爱某位演员？<strong>新作与缺片追更雷达</strong>（<code>3.0</code>）一眼清点漏收，<strong>写真 / 剧照一键反差翻转</strong>与造型衣橱（<code>3.0</code>）换着看；演员墙按身材年龄随手筛，每部作品还标着出演时的年龄——翻翻 18 岁和 28 岁的她有何不一样。
     </td>
     <td width="50%" valign="top">
       <strong>✦ 越用越像自己的片库</strong><br>
@@ -164,7 +164,7 @@
     <td width="50%" valign="top">
       <img src="docs/screenshots/cards/14-actors.png" width="100%" alt="演员墙与出演年龄">
       <br>
-      <strong>⑭ 演员墙与出演年龄</strong>　按身材、年龄、作品数挑人；详情页直接标「出演 N 岁」，点一下就能翻同龄片，女优 / 男优都支持。
+      <strong>⑭ 演员墙与出演年龄</strong>　按身材、年龄、作品数挑人；详情页会标出出演时的年龄，点一下就能翻同龄片，女优 / 男优都支持。
     </td>
   </tr>
   <tr>
