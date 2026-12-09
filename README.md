@@ -19,13 +19,13 @@
 </p>
 
 <p>
-  <a href="docs/START.md"><strong>从零开始（傻瓜版）</strong></a>
+  <a href="https://github.com/dogmicats/Amane-Harmony/wiki/%E4%BB%8E%E9%9B%B6%E5%BC%80%E5%A7%8B"><strong>从零开始（傻瓜版）</strong></a>
   &nbsp;·&nbsp;
   <a href="https://github.com/dogmicats/Amane-Harmony/releases/latest"><strong>下载 3.0.0</strong></a>
   &nbsp;·&nbsp;
-  <a href="docs/AI_VISION.md">AI 与视觉说明</a>
+  <a href="https://github.com/dogmicats/Amane-Harmony/wiki/AI%E4%B8%8E%E8%A7%86%E8%A7%89">AI 与视觉说明</a>
   &nbsp;·&nbsp;
-  <a href="https://github.com/dogmicats/Amane-Harmony/wiki">功能 Wiki</a>
+  <a href="https://github.com/dogmicats/Amane-Harmony/wiki/%E5%8A%9F%E8%83%BD">功能 Wiki</a>
 </p>
 
 <p><sub>需自建 Amane 媒体库与旁挂服务，手机端自行签名安装 · AI 接口与视觉模型均按需开启，不配也能照常用</sub></p>
@@ -64,19 +64,19 @@
 > [!IMPORTANT]
 > **2.9.x 升级到 3.0.0 需重拉一次服务端镜像**（`docker compose up -d --build` 或拉取 `ghcr.io/dogmicats/amane-user:3.0.0`），以启用 3.0 新增的 `ffmpeg` 与视觉依赖；升完后 3.0.x 后续版本照旧在 App 内一键升级。手机端需下载安装包自行签名安装。
 
-**完全不懂怎么装？看 [从零开始（傻瓜版）](docs/START.md)** —— 每一步都写了「做什么 / 看到什么算成功 / 不对怎么办」。
+**完全不懂怎么装？看 [从零开始（傻瓜版）](https://github.com/dogmicats/Amane-Harmony/wiki/%E4%BB%8E%E9%9B%B6%E5%BC%80%E5%A7%8B)** —— 每一步都写了「做什么 / 看到什么算成功 / 不对怎么办」。
 
 熟悉 Docker 的，三步走：
 
 1. **部署旁挂服务**　在运行 Amane 的机器上 `cp deploy/.env.example .env`，填好 `AMANE_DATA` 与 `MEDIA_PATH_MAP`，再 `docker compose -f deploy/compose.example.yml up -d`。
-2. **安装客户端**　从 [Releases](../../releases) 下载 `Amane-3.0.0-unsigned.hap`，用你自己的证书签名后安装，或交给 Hokit 这类侧载工具。
+2. **安装客户端**　从 [Releases](https://github.com/dogmicats/Amane-Harmony/releases) 下载 `Amane-3.0.0-unsigned.hap`，用你自己的证书签名后安装，或交给 Hokit 这类侧载工具。
 3. **连接媒体库**　「我的 → 连接设置」填 Amane 地址 `:8000`、用户服务地址 `:8770` 与 API token。
 
-详细步骤见 [部署指南](docs/DEPLOY.md)、[AI 与视觉说明](docs/AI_VISION.md) 与 [签名安装](docs/BUILD_HAP.md)；不想手写配置，把部署指南开头那段话发给 AI 助手就行，它会用 `tools/agentctl.py` 带你装好并验证。
+详细步骤见 [部署指南](https://github.com/dogmicats/Amane-Harmony/wiki/%E5%AE%89%E8%A3%85)、[AI 与视觉说明](https://github.com/dogmicats/Amane-Harmony/wiki/AI%E4%B8%8E%E8%A7%86%E8%A7%89) 与 [签名安装](https://github.com/dogmicats/Amane-Harmony/wiki/%E5%AE%89%E8%A3%85#%E8%A3%85-app)；不想手写配置，把 [一键交办提示词](https://github.com/dogmicats/Amane-Harmony/wiki/%E5%AE%89%E8%A3%85#%E4%B8%80%E5%8F%A5%E8%AF%9D%E4%BA%A4%E7%BB%99-ai-%E5%8A%A9%E6%89%8B) 发给 AI 助手就行，它会用 `tools/agentctl.py` 带你装好并验证。
 
 ### 以后怎么更新
 
-**服务端**：已在 3.0.0 上时，手机打开「我的 → 关于 → 检查更新」点「升级服务器」，自动下载切换并重启，起不来会自动退回上一版（2.9.x 及以下请先按 [升级服务端](docs/UPGRADE.md) 重拉一次镜像）。
+**服务端**：已在 3.0.0 上时，手机打开「我的 → 关于 → 检查更新」点「升级服务器」，自动下载切换并重启，起不来会自动退回上一版（2.9.x 及以下请先按 [升级服务端](https://github.com/dogmicats/Amane-Harmony/wiki/%E5%8D%87%E7%BA%A7%E6%9C%8D%E5%8A%A1%E7%AB%AF) 重拉一次镜像）。
 
 **手机端**：下载安装包自己装 —— 鸿蒙不允许应用商店外自动安装。
 
@@ -242,11 +242,11 @@
 
 ## 文档
 
-功能细节、逐项配置、排障都在 **[Wiki](https://github.com/dogmicats/Amane-Harmony/wiki)**。
+功能细节、逐项配置、排障都在 **[Wiki](https://github.com/dogmicats/Amane-Harmony/wiki)**（点击下方链接直达对应 Wiki 页面）：
 
-- 第一次装：[部署指南](docs/DEPLOY.md) · [签名安装](docs/BUILD_HAP.md) · [从零开始](docs/START.md)
-- 3.0 与升级：[AI 与视觉说明](docs/AI_VISION.md) · [升级服务端](docs/UPGRADE.md)（含可直接发给 AI 助手的提示词）
-- 使用与排错：[字幕](docs/SUBTITLES.md) · [兼容性](docs/COMPATIBILITY.md) · [排障](docs/TROUBLESHOOTING.md) · [非鸿蒙设备](docs/ANDROID.md)
+- 第一次装：[从零开始（傻瓜版）](https://github.com/dogmicats/Amane-Harmony/wiki/%E4%BB%8E%E9%9B%B6%E5%BC%80%E5%A7%8B) · [部署指南](https://github.com/dogmicats/Amane-Harmony/wiki/%E5%AE%89%E8%A3%85) · [签名安装](https://github.com/dogmicats/Amane-Harmony/wiki/%E5%AE%89%E8%A3%85#%E8%A3%85-app)
+- 3.0 与升级：[全部功能](https://github.com/dogmicats/Amane-Harmony/wiki/%E5%8A%9F%E8%83%BD) · [AI 与视觉说明](https://github.com/dogmicats/Amane-Harmony/wiki/AI%E4%B8%8E%E8%A7%86%E8%A7%89) · [升级服务端](https://github.com/dogmicats/Amane-Harmony/wiki/%E5%8D%87%E7%BA%A7%E6%9C%8D%E5%8A%A1%E7%AB%AF)
+- 使用与排错：[外挂字幕](https://github.com/dogmicats/Amane-Harmony/wiki/%E5%A4%96%E6%8C%82%E5%AD%97%E5%B9%95) · [兼容性](https://github.com/dogmicats/Amane-Harmony/wiki/%E5%85%BC%E5%AE%B9%E6%80%A7) · [常见问题与排障](https://github.com/dogmicats/Amane-Harmony/wiki/%E5%B8%B8%E8%A7%81%E9%97%AE%E9%A2%98) · [非鸿蒙设备](https://github.com/dogmicats/Amane-Harmony/wiki/%E9%9D%9E%E9%B8%BF%E8%92%99%E8%AE%BE%E5%A4%87)
 - 维护与贡献：[README 设计规范](docs/DESIGN.md) · [AI 助手约定](AGENTS.md)
 
 ## 交流
