@@ -8,7 +8,7 @@
 
 <p>
   <strong>面向 HarmonyOS NEXT 的原生 Amane 媒体库客户端</strong><br>
-  共演甄选 · 随机抽卡 · 自动补字幕 · 自然语言搜索 · 视觉画廊 · 剧情小说 · 演员追更 · mpv 硬解播放
+  自然语言搜索 · 视觉画廊 · 剧情小说 · 共演甄选 · 自动补字幕 · mpv 硬解播放
 </p>
 
 <p>
@@ -32,52 +32,25 @@
 
 </div>
 
-### 3.0.0 新增亮点
-
 <table>
   <tr>
     <td width="50%" valign="top">
-      <strong>✦ 自然语言搜索</strong><br>
-      直接输入「学生制服 黑丝 不要合集」等口语条件，点掉顶部词条立刻放宽，不用重打字。
+      <strong>✦ 怎么都能找到想看的</strong><br>
+      <strong>自然语言搜索</strong>（<code>3.0</code>）、<strong>视觉画廊与以图找相似</strong>（<code>3.0</code>），加上共演甄选、筛选抽卡、滑卡选片与刷一刷——认真找或随便逛都顺手。
     </td>
     <td width="50%" valign="top">
-      <strong>✦ 剧情章节与视觉小说</strong><br>
-      有字幕就能拆出每一幕、开「只看剧情」跳高能段，还能改写成带分镜的图文小说。
-    </td>
-  </tr>
-  <tr>
-    <td width="50%" valign="top">
-      <strong>✦ 视觉画廊与一片一色</strong><br>
-      按画面风格翻剧照，长按即可在全库找相似画面；详情页背景随画面透出氛围光。
-    </td>
-    <td width="50%" valign="top">
-      <strong>✦ 演员追更与写真反差</strong><br>
-      关注演员自动清点新作与缺片；写真与剧照一键翻转，外语字幕支持自动中译。
-    </td>
-  </tr>
-</table>
-
-### 一贯的核心体验
-
-<table>
-  <tr>
-    <td width="50%" valign="top">
-      <strong>◆ 找片与发现</strong><br>
-      共演甄选、筛选抽卡、演员墙与出演年龄、我的口味、滑卡选片、首页右滑刷一刷。
-    </td>
-    <td width="50%" valign="top">
-      <strong>◆ 字幕与播放</strong><br>
-      全库体检与双源自动补字幕、详情页原地起播、mpv 硬解、三态液态玻璃窗口与进度续播。
+      <strong>✦ 看得懂，也播得顺</strong><br>
+      <strong>按字幕拆剧情章节与「只看剧情」</strong>（<code>3.0</code>）、<strong>改写成带分镜的视觉小说</strong>（<code>3.0</code>）；全库双源自动补字幕（支持外语中译），详情页原地 mpv 硬解起播。
     </td>
   </tr>
   <tr>
     <td width="50%" valign="top">
-      <strong>◆ 分类与整理</strong><br>
-      多维分类与番号前缀、自建标签与系列、俗称别名检索、手机端直接修改标题与封面。
+      <strong>✦ 围绕演员深入逛</strong><br>
+      <strong>演员新作与缺片追更雷达</strong>（<code>3.0</code>）、<strong>写真 / 剧照一键反差翻转</strong>与造型衣橱（<code>3.0</code>）；按身材年龄筛演员墙，作品直接标「出演 N 岁」。
     </td>
     <td width="50%" valign="top">
-      <strong>◆ 记录与回看</strong><br>
-      时间点亮点、随手截帧、弹幕与 1–5 星锐评、观看统计、「从夯到拉」座次图、备份恢复。
+      <strong>✦ 越用越像自己的片库</strong><br>
+      <strong>一片一色氛围光</strong>（<code>3.0</code>）、我的口味画像、自建清单与稍后再看；随手截帧、弹幕、1–5 星锐评、观看统计、「从夯到拉」座次图与备份恢复。
     </td>
   </tr>
 </table>
