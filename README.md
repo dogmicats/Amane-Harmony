@@ -91,7 +91,7 @@
     <td width="50%" valign="top">
       <img src="docs/screenshots/cards/01-smart-search.png" width="100%" alt="自然语言搜索">
       <br>
-      <strong>① 自然语言搜索</strong>　直接输入「学生制服 黑丝 不要合集」就行。搜太严了，点掉顶部不想要的词条立刻放宽，不用重打字。
+      <strong>① 自然语言搜索</strong>　只记得脑子里的画面和要求、记不清番号或标签正名？直接输入「学生制服 黑丝 不要合集」就行；搜太严了，点掉顶部解析出的词条立刻放宽，不用重打字。
     </td>
     <td width="50%" valign="top">
       <img src="docs/screenshots/cards/02-chapters-player.png" width="100%" alt="剧情章节与只看剧情">
@@ -103,12 +103,12 @@
     <td width="50%" valign="top">
       <img src="docs/screenshots/cards/03-story-mode.png" width="100%" alt="视觉小说">
       <br>
-      <strong>③ 读成图文小说</strong>　把有剧情的片子改写成带分镜的小说，六种口吻随便切；长按插图直接跳回正片那一秒，也能导出离线 HTML。
+      <strong>③ 把有剧情的片子读成小说</strong>　不想直接开播，或想睡前单手过一遍剧情？一键把有字幕的片子改写成带电影分镜的图文小说，六种口吻随便切；长按插图直跳正片那一秒，也能导出单文件 HTML 离线保存。
     </td>
     <td width="50%" valign="top">
       <img src="docs/screenshots/cards/04-home-deck.png" width="100%" alt="首页发现舱与一片一色">
       <br>
-      <strong>④ 首页换新，一片一色</strong>　首页直接切每日推荐、画廊和剧情桥段；点进详情，背景跟着这部片的画面透出氛围光。
+      <strong>④ 打开就能逛，一片一色</strong>　首页一屏直接切每日推荐、视觉画廊和剧情桥段，每次打开都能顺着不同心情开逛；点进任意影片，详情背景自动取这部片的画面色调透出氛围光。
     </td>
   </tr>
   <tr>
@@ -120,19 +120,19 @@
     <td width="50%" valign="top">
       <img src="docs/screenshots/cards/06-actor-contrast.png" width="100%" alt="演员写真与剧照反差">
       <br>
-      <strong>⑥ 写真 / 剧照一键翻</strong>　正面看清爽写真，点一下「反差一下」整墙翻成全宽剧照；下面还能按造型衣橱翻她的作品。
+      <strong>⑥ 写真与剧照，一键看反差</strong>　在演员页正面先看清爽写真，点一下「反差一下」，整面墙立刻 3D 翻成全宽影院剧照；往下还能按校园、职场、和风等造型衣橱直接翻她的代表作。
     </td>
   </tr>
   <tr>
     <td width="50%" valign="top">
       <img src="docs/screenshots/cards/07-radar.png" width="100%" alt="演员发售雷达">
       <br>
-      <strong>⑦ 演员新作追更</strong>　关注喜欢的演员，即将发售、最近新作和库里漏收的全列出来；合集和 VR 自动挡在外面，误判也能点回正片。
+      <strong>⑦ 演员新作追更与缺片清点</strong>　不用再隔三差五跑外站翻新作：关注喜欢的演员，即将发售、最近新作和库里漏收一眼清点；合集和 VR 自动挡在噪音箱里，误判也能一键标回正片。
     </td>
     <td width="50%" valign="top">
       <img src="docs/screenshots/cards/08-shorts-v3.png" width="100%" alt="刷一刷">
       <br>
-      <strong>⑧ 刷一刷换节奏</strong>　首页右滑开刷，左上角随时切「随心 / 剧情优先 / 高能直达」，自带软字幕；点心留进本机「我的喜爱」。
+      <strong>⑧ 像刷短视频一样挑片</strong>　首页右滑，一条一个片段上下划着看；左上角随时切「随心 / 剧情优先 / 高能直达」，自带字幕；看到心仪片段点红心留进本机「我的喜爱」，和正片收藏分开。
     </td>
   </tr>
   <tr>
@@ -144,14 +144,14 @@
     <td width="50%" valign="top">
       <img src="docs/screenshots/cards/10-ai-control.png" width="100%" alt="AI 接口配置与空间管理">
       <br>
-      <strong>⑩ AI 自己配，账单有上限</strong>　「我的」里单独管 API，填好就用；每日拆解条数和费用都有硬上限，模型和索引在空间管理里分开清。
+      <strong>⑩ AI 自己配，费用和空间都有底</strong>　担心 AI 失控烧钱或模型占满硬盘？「我的」里单独配自己的 API，每日拆解片数和 token 都有硬上限，随时一键急停；视觉模型和索引在空间管理里分开看、分开清。
     </td>
   </tr>
   <tr>
     <td width="50%" valign="top">
       <img src="docs/screenshots/cards/11-taste.png" width="100%" alt="我的口味与滑卡选片">
       <br>
-      <strong>⑪ 我的口味与滑卡选片</strong>　按自己的片库算口味，「更懂我 / 均衡 / 多惊喜」加探索滑杆随便调；推荐页、媒体库和稍后再看都能直接滑卡挑片。
+      <strong>⑪ 我的口味与滑卡挑片</strong>　按你自己的片库和观影记录算出口味画像，想要稳妥还是多点惊喜随便调；推荐页、媒体库和稍后再看都能左滑略过、右滑收下，快速定今晚看哪部。
     </td>
     <td width="50%" valign="top">
       <img src="docs/screenshots/cards/12-selection.png" width="100%" alt="高级筛选">
@@ -163,7 +163,7 @@
     <td width="50%" valign="top">
       <img src="docs/screenshots/cards/13-gacha.png" width="100%" alt="筛选后抽卡">
       <br>
-      <strong>⑬ 抽卡跟着筛选走</strong>　筛出来的片子就是卡池；画质、字幕、年份、评分、状态都算，多库只抽两边共有的。
+      <strong>⑬ 随机剧照瀑布流（抽卡）</strong>　翻腻文字列表时一键切进随机剧照墙——卡池跟着你的筛选条件走，画质、字幕、年份、评分、状态全算进去，看到对眼的画面直接点进正片。
     </td>
     <td width="50%" valign="top">
       <img src="docs/screenshots/cards/14-actors.png" width="100%" alt="演员墙与出演年龄">
@@ -180,7 +180,7 @@
     <td width="50%" valign="top">
       <img src="docs/screenshots/cards/16-stats.png" width="100%" alt="观看统计与从夯到拉">
       <br>
-      <strong>⑯ 观看统计与从夯到拉</strong>　次数、时长、趋势和偏好放一起看，样本少时明说「还在积累」；星级排成五档座次，筛完直接存图。
+      <strong>⑯ 观看统计与五档座次图</strong>　看过多少部、最常几点看、偏爱哪类演员和标签一目了然（样本少时老实写「还在积累」）；个人评分还能一键排成「从夯到拉」五档座次图，筛完直接存相册。
     </td>
   </tr>
   <tr>
@@ -207,7 +207,7 @@
 <table>
   <tr>
     <td width="25%" valign="top"><img src="docs/screenshots/cards/t01-home.png" width="100%" alt="首页"><br><strong>首页</strong><br><sub>推荐 · 画廊 · 桥段</sub></td>
-    <td width="25%" valign="top"><img src="docs/screenshots/cards/t02-library.png" width="100%" alt="媒体库"><br><strong>媒体库</strong><br><sub>多库 · 抽卡</sub></td>
+    <td width="25%" valign="top"><img src="docs/screenshots/cards/t02-library.png" width="100%" alt="媒体库"><br><strong>媒体库</strong><br><sub>多库 · 随机剧照墙</sub></td>
     <td width="25%" valign="top"><img src="docs/screenshots/cards/t03-actors.png" width="100%" alt="演员"><br><strong>演员</strong><br><sub>身材 · 追更</sub></td>
     <td width="25%" valign="top"><img src="docs/screenshots/cards/t04-detail.png" width="100%" alt="详情"><br><strong>详情</strong><br><sub>氛围光 · 章节</sub></td>
   </tr>
@@ -215,7 +215,7 @@
     <td valign="top"><img src="docs/screenshots/cards/t05-stills.png" width="100%" alt="画廊"><br><strong>画廊</strong><br><sub>主题 · 找相似</sub></td>
     <td valign="top"><img src="docs/screenshots/cards/t06-filter.png" width="100%" alt="筛选"><br><strong>筛选</strong><br><sub>想怎么筛就怎么筛</sub></td>
     <td valign="top"><img src="docs/screenshots/cards/t07-search.png" width="100%" alt="搜索"><br><strong>搜索</strong><br><sub>自然语言 · 别名</sub></td>
-    <td valign="top"><img src="docs/screenshots/cards/t08-player.png" width="100%" alt="播放器"><br><strong>播放器</strong><br><sub>mpv · 按幕切缝</sub></td>
+    <td valign="top"><img src="docs/screenshots/cards/t08-player.png" width="100%" alt="播放器"><br><strong>播放器</strong><br><sub>mpv · 按幕跳播</sub></td>
   </tr>
 </table>
 
