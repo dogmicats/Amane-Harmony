@@ -21,6 +21,7 @@ import { GlowOrb, ParticleField, setFxLow } from '../view/Fx';
 import { Motion, HOME_BOOT_CACHE_KEY } from '../common/Motion';
 import { SwipeSession } from '../common/SwipeSession';
 import { cacheReadStale } from '../common/PageCache';
+import { httpGet } from '../common/Http';
 import { fetchAiConfig } from '../common/ChaptersApi';
 
 @Entry
@@ -280,8 +281,15 @@ struct Index {
       // **必须放在 connect() 之后**：`Store.I.ready` 要等 loadConfig 回来才为 true，
       // 提前调会直接空跑（`prefetchShorts` 见 !ready 就返回）。
       prefetchShorts();
-      // 静默预探大模型 API 配置状态，确保首次打开搜索页/我的页首帧即知是否启用 AI 搜索
-      fetchAiConfig().catch(() => {});
+      // 静默预探大模型 API 配置状态，并预取个性化推荐搜索词，确保首帧打开搜索页即呈现灰色占位推荐词
+      fetchAiConfig().then((cfg) => {
+        const mode: string = (cfg.llm_configured && !cfg.paused) ? 'smart' : 'classic';
+        httpGet(`${Store.I.user}/api/user/search/recommendations?mode=${mode}`, Store.I.token, 8000)
+          .then((raw: string) => {
+            AppStorage.setOrCreate<string>('amaneSearchRecJson', raw);
+          })
+          .catch(() => {});
+      }).catch(() => {});
       // 连接就绪后静默回传上次的崩溃栈；失败会保留本地文件，不影响启动
       const ctx = getContext(this) as common.UIAbilityContext;
       uploadCrashLog(ctx).catch(() => {});

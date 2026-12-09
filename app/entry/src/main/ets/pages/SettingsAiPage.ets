@@ -7,8 +7,8 @@ import { DetailParams } from '../common/Types';
 import { GlassBack, PageTitle } from '../view/GlassKit';
 import {
   AiConfigData, AiConfigPatch, AnalyzedFilmItem, AnalyzedFilmsResp, BackfillEstimateResp, BackfillLogItem,
-  BackfillStartResp, BackfillState, LlmUsageResp, StoryModeParams, UsageLogRow,
-  estimateBackfill, fetchAiConfig, fetchAnalyzedFilmsPage, fetchLlmUsage, saveAiConfig,
+  BackfillStartResp, BackfillState, LlmUsageResp, RecalcCostResp, StoryModeParams, UsageFeatureBucket, UsageLogRow,
+  estimateBackfill, fetchAiConfig, fetchAnalyzedFilmsPage, fetchLlmUsage, recalculateLlmLedger, saveAiConfig,
   startBackfill, stopBackfill, toggleLlmPause
 } from '../common/ChaptersApi';
 
@@ -57,6 +57,19 @@ interface VisionEngineResp {
   backfill?: VisionEngineBf;
 }
 
+interface SubAutoWarmResp {
+  ok: boolean;
+  enabled?: boolean;
+  mode_linked?: boolean;
+  running?: boolean;
+  pending_count?: number;
+  done_today?: number;
+  attempted_today?: number;
+  current_number?: string;
+  last_note?: string;
+  javzimu_need_captcha?: boolean;
+}
+
 interface SettingsAiParams {
   focus?: string;
 }
@@ -80,6 +93,8 @@ struct SettingsAiPage {
   @State dailyFilms: string = '20';
   @State dailyTokens: string = '200000';
   @State warmMode: string = 'on_demand';
+  @State backfillOffpeakOnly: boolean = false;
+  @State offpeakBusy: boolean = false;
   @State paused: boolean = false;
   @State pauseReason: string = '';
 
@@ -90,6 +105,17 @@ struct SettingsAiPage {
   @State radarProxy: string = '';
 
   @State usage: LlmUsageResp | undefined = undefined;
+  @State ledgerScope: string = '30d'; // '30d' | 'today'
+  @State recalcBusy: boolean = false;
+  // 独立全库字幕自动补齐入库状态（与剧情回填彻底脱钩）
+  @State subWarmEnabled: boolean = false;
+  @State subWarmLinked: boolean = false;
+  @State subWarmRunning: boolean = false;
+  @State subWarmPending: number = 0;
+  @State subWarmDoneToday: number = 0;
+  @State subWarmCurNum: string = '';
+  @State subWarmNote: string = '';
+  @State subWarmBusy: boolean = false;
   @State bfRunning: boolean = false;
   @State bfStatus: string = 'idle';
   @State bfTotal: number = 0;
@@ -149,14 +175,153 @@ struct SettingsAiPage {
     }
     this.loadAll();
     this.loadVisionEngine();
+    this.loadSubAutoWarm();
   }
 
   onPageShow(): void {
     setPageFullScreen(getContext(this), true);
     if (!this.loading) {
       this.refreshApiSummary();
+      this.refreshUsageLive();
       this.loadVisionEngine();
+      this.loadSubAutoWarm();
     }
+  }
+
+  private async loadSubAutoWarm(): Promise<void> {
+    try {
+      const raw: string = await httpGet(`${Store.I.user}/api/user/subtitles/auto-warm`, Store.I.token);
+      const d = JSON.parse(raw) as SubAutoWarmResp;
+      if (d.ok) {
+        this.subWarmEnabled = d.enabled === true;
+        this.subWarmLinked = d.mode_linked === true;
+        this.subWarmRunning = d.running === true;
+        this.subWarmPending = Number(d.pending_count || 0);
+        this.subWarmDoneToday = Number(d.done_today || 0);
+        this.subWarmCurNum = d.current_number || '';
+        this.subWarmNote = d.last_note || '';
+      }
+    } catch (_e) {
+      // ignore
+    }
+  }
+
+  private async toggleSubAutoWarm(enable: boolean): Promise<void> {
+    if (this.subWarmBusy) {
+      return;
+    }
+    this.subWarmBusy = true;
+    this.subWarmEnabled = enable;
+    try {
+      const raw: string = await httpPost(
+        `${Store.I.user}/api/user/subtitles/auto-warm`,
+        Store.I.token,
+        JSON.stringify({ enabled: enable }),
+        10000
+      );
+      const d = JSON.parse(raw) as SubAutoWarmResp;
+      if (d.ok) {
+        this.subWarmEnabled = d.enabled === true;
+        this.subWarmLinked = d.mode_linked === true;
+        this.subWarmRunning = d.running === true;
+        this.subWarmPending = Number(d.pending_count || 0);
+        this.subWarmDoneToday = Number(d.done_today || 0);
+        this.subWarmCurNum = d.current_number || '';
+        this.subWarmNote = d.last_note || '';
+        this.flash(this.subWarmEnabled ? '已开启全库字幕独立自动补齐' : '已关闭全库字幕自动补齐');
+      }
+    } catch (_e) {
+      this.flash('切换字幕自动补齐失败');
+    } finally {
+      this.subWarmBusy = false;
+    }
+  }
+
+  private async refreshUsageLive(): Promise<void> {
+    try {
+      const u: LlmUsageResp = await fetchLlmUsage();
+      this.usage = u;
+      this.paused = u.paused === true;
+      this.pauseReason = u.pause_reason || '';
+    } catch (_e) {
+      // ignore
+    }
+  }
+
+  private async runRecalcLedger(): Promise<void> {
+    if (this.recalcBusy) {
+      return;
+    }
+    this.recalcBusy = true;
+    try {
+      const res: RecalcCostResp = await recalculateLlmLedger();
+      if (res.ok) {
+        await this.refreshUsageLive();
+        this.flash(`已按当前人民币单价重算 ${res.updated_rows} 条记录（累计 ¥${res.total_cost.toFixed(2)}）`);
+      }
+    } catch (_e) {
+      this.flash('重算账本失败');
+    } finally {
+      this.recalcBusy = false;
+    }
+  }
+
+  private fmtTok(n: number): string {
+    const v: number = Math.max(0, Number(n || 0));
+    if (v >= 1000000) {
+      return `${(v / 1000000).toFixed(2)}M`;
+    }
+    if (v >= 1000) {
+      return `${(v / 1000).toFixed(1)}k`;
+    }
+    return `${v}`;
+  }
+
+  private fmtCny(c: number): string {
+    const v: number = Math.max(0, Number(c || 0));
+    if (v >= 10) {
+      return `¥${v.toFixed(2)}`;
+    }
+    if (v >= 0.1) {
+      return `¥${v.toFixed(3)}`;
+    }
+    return `¥${v.toFixed(4)}`;
+  }
+
+  private budgetRatio(): number {
+    if (this.usage === undefined) {
+      return 0;
+    }
+    const lim: number = Math.max(1, Number(this.usage.limits.daily_max_tokens || 200000));
+    return Math.min(1, Math.max(0, Number(this.usage.today.tokens || 0) / lim));
+  }
+
+  private featureColor(key: string): string {
+    if (key === 'chapters') {
+      return Theme.ACCENT_INK;
+    }
+    if (key === 'story') {
+      return '#FFC4B5FD';
+    }
+    if (key === 'search') {
+      return '#FF7DD3FC';
+    }
+    if (key === 'search_rec') {
+      return '#FF6EE7B7';
+    }
+    if (key === 'sub_translate') {
+      return '#FFFFD06B';
+    }
+    return '#FFB0B8C8';
+  }
+
+  private activeFeatureList(): UsageFeatureBucket[] {
+    if (this.usage === undefined) {
+      return [];
+    }
+    const arr: UsageFeatureBucket[] | undefined = this.ledgerScope === 'today'
+      ? this.usage.by_feature_today : this.usage.by_feature_30d;
+    return Array.isArray(arr) ? arr : [];
   }
 
   private async refreshApiSummary(): Promise<void> {
@@ -493,6 +658,9 @@ struct SettingsAiPage {
     if (this.bfStatus === 'quota_exceeded') {
       return '已达今日上限';
     }
+    if (this.bfStatus === 'waiting_offpeak') {
+      return '等待闲时（5折）';
+    }
     if (this.bfStatus === 'interrupted') {
       return '上次已中断';
     }
@@ -539,6 +707,7 @@ struct SettingsAiPage {
     this.dailyFilms = `${cfg.daily_max_films}`;
     this.dailyTokens = `${cfg.daily_max_tokens}`;
     this.warmMode = cfg.warm_mode;
+    this.backfillOffpeakOnly = cfg.backfill_offpeak_only === true;
     this.paused = cfg.paused;
     this.pauseReason = cfg.pause_reason;
     this.asrUrl = cfg.asr_base_url;
@@ -579,6 +748,7 @@ struct SettingsAiPage {
         daily_max_films: this.dailyFilms.trim(),
         daily_max_tokens: this.dailyTokens.trim(),
         warm_mode: this.warmMode,
+        backfill_offpeak_only: this.backfillOffpeakOnly,
         asr_base_url: this.asrUrl.trim(),
         asr_model: this.asrModel.trim(),
         ml_endpoint: this.mlEndpoint.trim(),
@@ -609,6 +779,40 @@ struct SettingsAiPage {
       this.flash('保存失败');
     }
     this.saving = false;
+  }
+
+  private async switchOffpeakMode(offpeakOnly: boolean): Promise<void> {
+    if (this.offpeakBusy || this.backfillOffpeakOnly === offpeakOnly) {
+      return;
+    }
+    this.offpeakBusy = true;
+    this.backfillOffpeakOnly = offpeakOnly;
+    try {
+      const cfg = await saveAiConfig({ backfill_offpeak_only: offpeakOnly });
+      this.applyConfigToForm(cfg);
+      this.flash(offpeakOnly
+        ? '已切换为「仅闲时（5折）执行」后台回填'
+        : '已切换为「全时执行」后台回填');
+      this.applyUsage(await fetchLlmUsage());
+      this.syncBackfillPolling();
+    } catch (_e) {
+      this.backfillOffpeakOnly = !offpeakOnly;
+      this.flash('切换执行时段失败');
+    }
+    this.offpeakBusy = false;
+  }
+
+  private todayCacheHitPct(): string {
+    if (this.usage === undefined) {
+      return '';
+    }
+    const tin: number = Number(this.usage.today.tok_in || 0);
+    const tc: number = Number(this.usage.today.tok_cached || 0);
+    if (tin <= 0 || tc <= 0) {
+      return '';
+    }
+    const pct: number = Math.min(100, (tc * 100) / tin);
+    return ` · 今日缓存命中 ${pct >= 10 ? pct.toFixed(0) : pct.toFixed(1)}%`;
   }
 
   private async flipPause(): Promise<void> {
@@ -1047,18 +1251,20 @@ struct SettingsAiPage {
 
                 if (this.usage !== undefined) {
                   Row({ space: 8 }) {
-                    Column({ space: 2 }) {
-                      Text('今日已分析')
+                    Column({ space: 3 }) {
+                      Text('今日总花费')
                         .fontSize(10)
                         .fontColor(Theme.TEXT_FAINT)
-                      Text(`${this.usage.today.films} / ${this.usage.limits.daily_max_films} 部`)
-                        .fontSize(13)
+                      Text(this.fmtCny(this.usage.today.cost))
+                        .fontSize(15)
                         .fontWeight(FontWeight.Bold)
-                        .fontColor(Theme.TEXT)
-                        .fontFeature('"tnum" 1')
-                      Text(`¥${this.usage.today.cost.toFixed(4)}`)
-                        .fontSize(10.5)
                         .fontColor(Theme.ACCENT_INK)
+                        .fontFeature('"tnum" 1')
+                      Text(`${this.usage.today.calls !== undefined ? this.usage.today.calls : this.usage.today.films} 次 · ${this.fmtTok(this.usage.today.tokens)}`)
+                        .fontSize(9.5)
+                        .fontColor(Theme.TEXT_DIM)
+                        .fontFeature('"tnum" 1')
+                        .maxLines(1)
                     }
                     .layoutWeight(1)
                     .padding(10)
@@ -1066,18 +1272,20 @@ struct SettingsAiPage {
                     .borderRadius(10)
                     .alignItems(HorizontalAlign.Start)
 
-                    Column({ space: 2 }) {
+                    Column({ space: 3 }) {
                       Text('近 30 天')
                         .fontSize(10)
                         .fontColor(Theme.TEXT_FAINT)
-                      Text(`${this.usage.month30.films} 部`)
-                        .fontSize(13)
+                      Text(this.fmtCny(this.usage.month30.cost))
+                        .fontSize(15)
                         .fontWeight(FontWeight.Bold)
-                        .fontColor(Theme.TEXT)
-                        .fontFeature('"tnum" 1')
-                      Text(`¥${this.usage.month30.cost.toFixed(4)}`)
-                        .fontSize(10.5)
                         .fontColor(Theme.GOLD)
+                        .fontFeature('"tnum" 1')
+                      Text(`${this.usage.month30.calls !== undefined ? this.usage.month30.calls : this.usage.month30.films} 次 · ${this.fmtTok(this.usage.month30.tokens)}`)
+                        .fontSize(9.5)
+                        .fontColor(Theme.TEXT_DIM)
+                        .fontFeature('"tnum" 1')
+                        .maxLines(1)
                     }
                     .layoutWeight(1)
                     .padding(10)
@@ -1085,20 +1293,20 @@ struct SettingsAiPage {
                     .borderRadius(10)
                     .alignItems(HorizontalAlign.Start)
 
-                    Column({ space: 2 }) {
-                      Text('累计已拆解')
+                    Column({ space: 3 }) {
+                      Text('历史累计')
                         .fontSize(10)
                         .fontColor(Theme.TEXT_FAINT)
-                      Text(`${this.usage.analyzed_total} 部`)
-                        .fontSize(13)
+                      Text(this.fmtCny(this.usage.all_time !== undefined ? this.usage.all_time.cost : this.usage.month30.cost))
+                        .fontSize(15)
                         .fontWeight(FontWeight.Bold)
                         .fontColor(Theme.TEXT)
                         .fontFeature('"tnum" 1')
-                      Text(this.bfRunning
-                        ? `回填 ${this.bfProcessedNow()}/${this.bfTotal}`
-                        : (this.bfTotal > 0 ? this.bfStatusLabelNow() : '按需就绪'))
-                        .fontSize(10.5)
-                        .fontColor(this.bfRunning ? Theme.ACCENT_INK : Theme.TEXT_DIM)
+                      Text(`已拆解 ${this.usage.analyzed_total} 部`)
+                        .fontSize(9.5)
+                        .fontColor(Theme.TEXT_DIM)
+                        .fontFeature('"tnum" 1')
+                        .maxLines(1)
                     }
                     .layoutWeight(1)
                     .padding(10)
@@ -1107,6 +1315,49 @@ struct SettingsAiPage {
                     .alignItems(HorizontalAlign.Start)
                   }
                   .width('100%')
+
+                  // 今日预算燃烧条 + 生效单价说明（全功能统一实时计账）
+                  Column({ space: 5 }) {
+                    Row() {
+                      Text(`今日 Token 预算：${this.fmtTok(this.usage.today.tokens)} / ${this.fmtTok(this.usage.limits.daily_max_tokens)}`)
+                        .fontSize(10)
+                        .fontColor(Theme.TEXT_DIM)
+                        .fontFeature('"tnum" 1')
+                      Blank()
+                      Text(`${Math.round(this.budgetRatio() * 100)}%`)
+                        .fontSize(10)
+                        .fontWeight(FontWeight.Medium)
+                        .fontColor(this.budgetRatio() >= 0.95 ? Theme.DANGER : (this.budgetRatio() >= 0.75 ? Theme.GOLD : Theme.ACCENT_INK))
+                        .fontFeature('"tnum" 1')
+                    }
+                    .width('100%')
+
+                    Stack({ alignContent: Alignment.Start }) {
+                      Column()
+                        .width('100%')
+                        .height(4)
+                        .borderRadius(2)
+                        .backgroundColor('#22FFFFFF')
+                      Column()
+                        .width(`${Math.max(2, Math.round(this.budgetRatio() * 100))}%`)
+                        .height(4)
+                        .borderRadius(2)
+                        .backgroundColor(this.budgetRatio() >= 0.95 ? Theme.DANGER : (this.budgetRatio() >= 0.75 ? Theme.GOLD : Theme.ACCENT))
+                    }
+                    .width('100%')
+                    .height(4)
+
+                    if (this.usage.pricing !== undefined) {
+                      Text((this.usage.pricing.supports_offpeak === true
+                        ? `${this.usage.pricing.is_offpeak_now === true ? '当前闲时（5折）' : '当前高峰'}：输入 ¥${(this.usage.pricing.eff_price_in !== undefined ? this.usage.pricing.eff_price_in : this.usage.pricing.price_in).toFixed(2)} / 输出 ¥${(this.usage.pricing.eff_price_out !== undefined ? this.usage.pricing.eff_price_out : this.usage.pricing.price_out).toFixed(2)} 每百万 tok · 缓存 ${(this.usage.pricing.cache_discount * 100).toFixed(0)}%`
+                        : `现行单价（RMB）：输入 ¥${this.usage.pricing.price_in.toFixed(2)} / 输出 ¥${this.usage.pricing.price_out.toFixed(2)} 每百万 tok · 缓存 ${(this.usage.pricing.cache_discount * 100).toFixed(0)}%`) + this.todayCacheHitPct())
+                        .fontSize(9.5)
+                        .fontColor(this.usage.pricing.is_offpeak_now === true ? '#6EE7B7' : Theme.TEXT_FAINT)
+                        .width('100%')
+                    }
+                  }
+                  .width('100%')
+                  .padding({ top: 4 })
                 }
               }
               .width('100%')
@@ -1213,6 +1464,80 @@ struct SettingsAiPage {
                   .fontColor(Theme.TEXT_FAINT)
                   .lineHeight(15)
                   .margin({ top: 3 })
+
+                // 后台回填执行时段可选项：着急选全时，省钱选仅闲时（5折）；单部拆解/搜索/小说不受限
+                this.FieldLabel('后台回填执行时段')
+                Row({ space: 8 }) {
+                  Text('全时执行（着急用）')
+                    .fontSize(11.5)
+                    .fontColor(!this.backfillOffpeakOnly ? Theme.ON_ACCENT : Theme.TEXT_DIM)
+                    .padding({ left: 12, right: 12, top: 6, bottom: 6 })
+                    .backgroundColor(!this.backfillOffpeakOnly ? Theme.ACCENT : Theme.BG_RAISED)
+                    .borderRadius(12)
+                    .opacity(this.offpeakBusy ? 0.65 : 1)
+                    .onClick(() => { this.switchOffpeakMode(false); })
+                  Text('仅闲时 5 折（省一半）')
+                    .fontSize(11.5)
+                    .fontColor(this.backfillOffpeakOnly ? Theme.ON_ACCENT : Theme.TEXT_DIM)
+                    .padding({ left: 12, right: 12, top: 6, bottom: 6 })
+                    .backgroundColor(this.backfillOffpeakOnly ? Theme.ACCENT : Theme.BG_RAISED)
+                    .borderRadius(12)
+                    .opacity(this.offpeakBusy ? 0.65 : 1)
+                    .onClick(() => { this.switchOffpeakMode(true); })
+                }.width('100%').margin({ top: 4 })
+                Text(this.backfillOffpeakOnly
+                  ? (this.usage !== undefined && this.usage.backfill.waiting_offpeak === true && (this.usage.backfill.wait_note || '').length > 0
+                    ? `${this.usage.backfill.wait_note}；手动单部拆解、AI 搜索与小说生成不受限`
+                    : '后台回填仅在工作日 12:00–14:00、18:00–次日 09:00 及周末全天（5折）运行；单部拆解/搜索/小说不受限')
+                  : '后台回填全时段立即运行；若不着急完成，可切至「仅闲时 5 折」直接省一半费用')
+                  .fontSize(10.5)
+                  .fontColor(this.backfillOffpeakOnly && this.usage !== undefined && this.usage.backfill.waiting_offpeak === true
+                    ? '#FFB74D' : Theme.TEXT_FAINT)
+                  .lineHeight(15)
+                  .margin({ top: 3 })
+
+                // 独立全库字幕自动入库（开启预热即自动补齐，与剧情回填解耦）
+                Row({ space: 10 }) {
+                  Column({ space: 2 }) {
+                    Row({ space: 6 }) {
+                      Text('全库字幕自动补齐入库')
+                        .fontSize(12.5)
+                        .fontWeight(FontWeight.Medium)
+                        .fontColor(Theme.TEXT)
+                      if (this.subWarmRunning) {
+                        Text(this.subWarmCurNum.length > 0 ? `补齐中 ${this.subWarmCurNum}` : '运行中')
+                          .fontSize(9.5)
+                          .fontColor('#6EE7B7')
+                          .padding({ left: 6, right: 6, top: 1.5, bottom: 1.5 })
+                          .backgroundColor('#1E34D399')
+                          .borderRadius(6)
+                      }
+                    }
+                    Text(this.subWarmEnabled
+                      ? `已与回填解耦 · 待补 ${this.subWarmPending} 部 · 今日已入库 ${this.subWarmDoneToday} 部${this.subWarmLinked ? '（随预热联动）' : ''}`
+                      : `已关闭 · 剩余待补约 ${this.subWarmPending} 部；开启预热或此开关后自动全库补齐并含外语中译`)
+                      .fontSize(10)
+                      .fontColor(Theme.TEXT_DIM)
+                      .lineHeight(14)
+                  }
+                  .alignItems(HorizontalAlign.Start)
+                  .layoutWeight(1)
+
+                  Toggle({ type: ToggleType.Switch, isOn: this.subWarmEnabled })
+                    .selectedColor(Theme.ACCENT)
+                    .enabled(!this.subWarmBusy)
+                    .onChange((isOn: boolean) => {
+                      if (isOn !== this.subWarmEnabled) {
+                        this.toggleSubAutoWarm(isOn);
+                      }
+                    })
+                }
+                .width('100%')
+                .padding(10)
+                .margin({ top: 6 })
+                .backgroundColor(Theme.BG_RAISED)
+                .borderRadius(11)
+                .alignItems(VerticalAlign.Center)
               }
               .width('100%')
               .padding(14)
@@ -1594,43 +1919,152 @@ struct SettingsAiPage {
                 .alignItems(HorizontalAlign.Start)
               }
 
-              // 5. 最近调用账本
-              if (this.usage !== undefined && this.usage.recent.length > 0) {
-                Column({ space: 6 }) {
-                  Text(`最近调用记录（${this.usage.recent.length} 条）`)
-                    .fontSize(13)
-                    .fontWeight(FontWeight.Bold)
-                    .fontColor(Theme.TEXT)
-                  ForEach(this.usage.recent.slice(0, 15), (row: UsageLogRow) => {
-                    Row({ space: 8 }) {
-                      Text(row.number !== undefined && row.number.length > 0 ? row.number : `#${row.metadata_id}`)
-                        .fontSize(11)
-                        .fontWeight(FontWeight.Medium)
-                        .fontColor(Theme.ACCENT_INK)
-                        .width(74)
-                        .maxLines(1)
-                        .textOverflow({ overflow: TextOverflow.Ellipsis })
-                      Text(row.status)
-                        .fontSize(10.5)
-                        .fontColor(row.status === 'ok' ? '#6EE7B7' : Theme.DANGER)
-                        .width(52)
-                      Text(`${row.tok_in + row.tok_out} tok`)
-                        .fontSize(10.5)
-                        .fontColor(Theme.TEXT_FAINT)
-                        .layoutWeight(1)
-                      Text(`¥${row.cost.toFixed(4)}`)
-                        .fontSize(10.5)
-                        .fontColor(Theme.GOLD)
+              // 5. 全场景实时成本账本（按功能分项 + 最近调用明细）
+              if (this.usage !== undefined && (this.usage.recent.length > 0 || this.activeFeatureList().length > 0)) {
+                Column({ space: 10 }) {
+                  Row({ space: 8 }) {
+                    Text('成本分项与实时账本')
+                      .fontSize(13.5)
+                      .fontWeight(FontWeight.Bold)
+                      .fontColor(Theme.TEXT)
+                    Blank()
+                    Row({ space: 2 }) {
+                      ForEach(['30d', 'today'], (sc: string) => {
+                        Text(sc === '30d' ? '30天' : '今日')
+                          .fontSize(10)
+                          .fontWeight(this.ledgerScope === sc ? FontWeight.Bold : FontWeight.Normal)
+                          .fontColor(this.ledgerScope === sc ? '#FFFFFF' : Theme.TEXT_DIM)
+                          .padding({ left: 8, right: 8, top: 3, bottom: 3 })
+                          .backgroundColor(this.ledgerScope === sc ? Theme.accentAlpha(0.32) : Color.Transparent)
+                          .borderRadius(8)
+                          .onClick(() => { this.ledgerScope = sc; })
+                      }, (sc: string) => `lsc-${sc}-${this.ledgerScope}`)
+                    }
+                    .padding(2)
+                    .backgroundColor(Theme.BG_RAISED)
+                    .borderRadius(10)
+
+                    Text(this.recalcBusy ? '重算中…' : '按现价重算')
+                      .fontSize(10)
+                      .fontColor(Theme.ACCENT_INK)
+                      .padding({ left: 7, right: 7, top: 4, bottom: 4 })
+                      .backgroundColor(Theme.accentAlpha(0.14))
+                      .borderRadius(8)
+                      .onClick(() => {
+                        this.runRecalcLedger();
+                      })
+                  }
+                  .width('100%')
+                  .alignItems(VerticalAlign.Center)
+
+                  // 按功能分项成本条（拆解 / 小说 / 智能搜索 / 推荐词 / 字幕翻译 / 测试）
+                  if (this.activeFeatureList().length > 0) {
+                    Column({ space: 8 }) {
+                      ForEach(this.activeFeatureList(), (fb: UsageFeatureBucket) => {
+                        Column({ space: 4 }) {
+                          Row({ space: 6 }) {
+                            Column()
+                              .width(6)
+                              .height(6)
+                              .borderRadius(3)
+                              .backgroundColor(this.featureColor(fb.key))
+                            Text(fb.label)
+                              .fontSize(11.5)
+                              .fontWeight(FontWeight.Medium)
+                              .fontColor(Theme.TEXT)
+                            Text(`${fb.calls} 次 · ${this.fmtTok(fb.tokens)}`)
+                              .fontSize(10)
+                              .fontColor(Theme.TEXT_FAINT)
+                              .fontFeature('"tnum" 1')
+                            Blank()
+                            Text(this.fmtCny(fb.cost))
+                              .fontSize(11.5)
+                              .fontWeight(FontWeight.Bold)
+                              .fontColor(Theme.GOLD)
+                              .fontFeature('"tnum" 1')
+                          }
+                          .width('100%')
+                          .alignItems(VerticalAlign.Center)
+
+                          Stack({ alignContent: Alignment.Start }) {
+                            Column()
+                              .width('100%')
+                              .height(3.5)
+                              .borderRadius(2)
+                              .backgroundColor('#1AFFFFFF')
+                            Column()
+                              .width(`${Math.max(2, Math.round(fb.share * 100))}%`)
+                              .height(3.5)
+                              .borderRadius(2)
+                              .backgroundColor(this.featureColor(fb.key))
+                          }
+                          .width('100%')
+                          .height(3.5)
+                        }
+                        .width('100%')
+                      }, (fb: UsageFeatureBucket) => `fb-${this.ledgerScope}-${fb.key}-${fb.calls}-${fb.cost}`)
                     }
                     .width('100%')
-                    .padding({ top: 5, bottom: 5 })
-                    .onClick(() => {
-                      if (row.metadata_id > 0) {
-                        const dp: DetailParams = { id: row.metadata_id };
-                        router.pushUrl({ url: 'pages/DetailPage', params: dp });
+                    .padding(10)
+                    .backgroundColor(Theme.BG_RAISED)
+                    .borderRadius(11)
+                  }
+
+                  if (this.usage.recent.length > 0) {
+                    Row() {
+                      Text(`最近全量调用明细（${this.usage.recent.length} 条）`)
+                        .fontSize(11.5)
+                        .fontWeight(FontWeight.Medium)
+                        .fontColor(Theme.TEXT_DIM)
+                      Blank()
+                      Text('刷新')
+                        .fontSize(10.5)
+                        .fontColor(Theme.ACCENT_INK)
+                        .onClick(() => {
+                          this.refreshUsageLive();
+                        })
+                    }
+                    .width('100%')
+
+                    ForEach(this.usage.recent.slice(0, 20), (row: UsageLogRow) => {
+                      Row({ space: 7 }) {
+                        Text(row.feature_label !== undefined && row.feature_label.length > 0 ? row.feature_label : '剧情拆解')
+                          .fontSize(9.5)
+                          .fontWeight(FontWeight.Medium)
+                          .fontColor(this.featureColor(row.feature_key || 'chapters'))
+                          .padding({ left: 6, right: 6, top: 2, bottom: 2 })
+                          .backgroundColor('#18FFFFFF')
+                          .borderRadius(6)
+                          .maxLines(1)
+                        Text(row.number !== undefined && row.number.length > 0
+                          ? (row.note !== undefined && row.note.length > 0 ? `${row.number} · ${row.note}` : row.number)
+                          : (row.note !== undefined && row.note.length > 0 ? row.note : (row.metadata_id > 0 ? `#${row.metadata_id}` : '全库调用')))
+                          .fontSize(11)
+                          .fontColor(row.status === 'ok' ? Theme.TEXT : Theme.DANGER)
+                          .layoutWeight(1)
+                          .maxLines(1)
+                          .textOverflow({ overflow: TextOverflow.Ellipsis })
+                        Text(`${this.fmtTok(row.tok_in + row.tok_out)}${(row.tok_cached !== undefined && row.tok_cached > 0) ? ' 缓' : ''}`)
+                          .fontSize(10)
+                          .fontColor(Theme.TEXT_FAINT)
+                          .fontFeature('"tnum" 1')
+                        Text(this.fmtCny(row.cost))
+                          .fontSize(10.5)
+                          .fontWeight(FontWeight.Medium)
+                          .fontColor(Theme.GOLD)
+                          .fontFeature('"tnum" 1')
                       }
-                    })
-                  }, (row: UsageLogRow) => `log-${row.id}`)
+                      .width('100%')
+                      .padding({ top: 5, bottom: 5 })
+                      .alignItems(VerticalAlign.Center)
+                      .onClick(() => {
+                        if (row.metadata_id > 0) {
+                          const dp: DetailParams = { id: row.metadata_id };
+                          router.pushUrl({ url: 'pages/DetailPage', params: dp });
+                        }
+                      })
+                    }, (row: UsageLogRow) => `log-${row.id}-${row.cost}`)
+                  }
                 }
                 .width('100%')
                 .padding(14)

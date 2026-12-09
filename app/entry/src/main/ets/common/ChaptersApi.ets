@@ -101,6 +101,7 @@ export interface AiConfigData {
   daily_max_films: number;
   daily_max_tokens: number;
   warm_mode: string;
+  backfill_offpeak_only?: boolean;
   paused: boolean;
   pause_reason: string;
   llm_configured: boolean;
@@ -121,8 +122,47 @@ export interface AiConfigResp {
 
 export interface UsageBucket {
   films: number;
+  calls?: number;
+  tok_in?: number;
+  tokens: number;
+  tok_cached?: number;
+  cost: number;
+}
+
+export interface UsagePricingInfo {
+  price_in: number;
+  price_out: number;
+  eff_price_in?: number;
+  eff_price_out?: number;
+  model: string;
+  note: string;
+  cache_discount: number;
+  supports_offpeak?: boolean;
+  is_offpeak_now?: boolean;
+}
+
+export interface UsageFeatureBucket {
+  key: string;
+  label: string;
+  calls: number;
   tokens: number;
   cost: number;
+  share: number;
+}
+
+export interface AiPriceHintResp {
+  ok: boolean;
+  model?: string;
+  price_in: number;
+  price_out: number;
+  note: string;
+  currency?: string;
+}
+
+export interface RecalcCostResp {
+  ok: boolean;
+  updated_rows: number;
+  total_cost: number;
 }
 
 export interface UsageLimits {
@@ -144,6 +184,8 @@ export interface BackfillState {
   failed: number;
   updated_at?: string;
   running?: boolean;
+  waiting_offpeak?: boolean;
+  wait_note?: string;
   current_mid?: number;
   current_number?: string;
   current_stage?: string;
@@ -168,8 +210,13 @@ export interface UsageLogRow {
   model: string;
   tok_in: number;
   tok_out: number;
+  tok_cached?: number;
   cost: number;
   status: string;
+  feature?: string;
+  feature_key?: string;
+  feature_label?: string;
+  note?: string;
   error: string;
   created_at: string;
 }
@@ -195,8 +242,13 @@ export interface AnalyzedFilmsResp {
 
 export interface LlmUsageResp {
   ok: boolean;
+  currency?: string;
+  pricing?: UsagePricingInfo;
   today: UsageBucket;
   month30: UsageBucket;
+  all_time?: UsageBucket;
+  by_feature_today?: UsageFeatureBucket[];
+  by_feature_30d?: UsageFeatureBucket[];
   limits: UsageLimits;
   paused: boolean;
   pause_reason: string;
@@ -382,6 +434,7 @@ export interface AiConfigPatch {
   daily_max_films?: string;
   daily_max_tokens?: string;
   warm_mode?: string;
+  backfill_offpeak_only?: boolean;
   asr_base_url?: string;
   asr_api_key?: string;
   asr_model?: string;
@@ -452,6 +505,17 @@ export async function fetchAiModels(baseUrl: string, apiKey: string): Promise<Ai
 export async function fetchLlmUsage(): Promise<LlmUsageResp> {
   const raw: string = await httpGet(`${Store.I.user}/api/user/llm/usage`, Store.I.token);
   return JSON.parse(raw) as LlmUsageResp;
+}
+
+export async function fetchAiPriceHint(model: string, baseUrl: string = ''): Promise<AiPriceHintResp> {
+  const qs: string = `?model=${encodeURIComponent(model)}&base_url=${encodeURIComponent(baseUrl)}`;
+  const raw: string = await httpGet(`${Store.I.user}/api/user/ai/price-hint${qs}`, Store.I.token, 8000);
+  return JSON.parse(raw) as AiPriceHintResp;
+}
+
+export async function recalculateLlmLedger(): Promise<RecalcCostResp> {
+  const raw: string = await httpPost(`${Store.I.user}/api/user/llm/recalculate-cost`, Store.I.token, '{}', 15000);
+  return JSON.parse(raw) as RecalcCostResp;
 }
 
 export async function fetchAnalyzedFilmsPage(

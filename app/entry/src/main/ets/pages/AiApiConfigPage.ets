@@ -3,8 +3,8 @@ import { setPageFullScreen } from '../common/PageFullscreen';
 import { Theme } from '../common/Theme';
 import { GlassBack, PageTitle } from '../view/GlassKit';
 import {
-  AiConfigData, AiConfigPatch, AiModelsResp, AiTestReq, AiTestResp, LlmProfileItem,
-  activateAiProfile, deleteAiProfile, fetchAiConfig, fetchAiModels, saveAiConfig, testAiConnection
+  AiConfigData, AiConfigPatch, AiModelsResp, AiPriceHintResp, AiTestReq, AiTestResp, LlmProfileItem,
+  activateAiProfile, deleteAiProfile, fetchAiConfig, fetchAiModels, fetchAiPriceHint, saveAiConfig, testAiConnection
 } from '../common/ChaptersApi';
 
 interface ProviderPreset {
@@ -18,8 +18,8 @@ interface ProviderPreset {
 
 const PROVIDER_PRESETS: ProviderPreset[] = [
   {
-    id: 'deepseek', name: 'DeepSeek 官方', baseUrl: 'https://api.deepseek.com/v1',
-    models: ['deepseek-chat', 'deepseek-reasoner'], priceIn: '2.00', priceOut: '3.00'
+    id: 'deepseek', name: 'DeepSeek 官方（V4）', baseUrl: 'https://api.deepseek.com/v1',
+    models: ['deepseek-flash', 'deepseek-v4-pro', 'deepseek-chat', 'deepseek-reasoner'], priceIn: '2.00', priceOut: '8.00'
   },
   {
     id: 'openai', name: 'OpenAI 官方', baseUrl: 'https://api.openai.com/v1',
@@ -57,7 +57,7 @@ const PROVIDER_PRESETS: ProviderPreset[] = [
   },
   {
     id: 'custom', name: '自定义 OpenAI 兼容接口', baseUrl: '',
-    models: [], priceIn: '1.00', priceOut: '2.00'
+    models: [], priceIn: '2.00', priceOut: '8.00'
   }
 ];
 
@@ -665,6 +665,36 @@ struct AiApiConfigPage {
                       .onChange((v: string) => { this.priceOut = v; })
                   }.layoutWeight(1).alignItems(HorizontalAlign.Start)
                 }.width('100%')
+
+                Row({ space: 8 }) {
+                  Text('单位：人民币 元 / 1M tokens（DeepSeek 官方自动识峰谷 5 折与缓存 2% 折算）')
+                    .fontSize(10)
+                    .fontColor(Theme.TEXT_FAINT)
+                    .layoutWeight(1)
+                  Text('按模型填参考价')
+                    .fontSize(10.5)
+                    .fontWeight(FontWeight.Medium)
+                    .fontColor(Theme.ACCENT_INK)
+                    .padding({ left: 8, right: 8, top: 4, bottom: 4 })
+                    .backgroundColor(Theme.accentAlpha(0.14))
+                    .border({ width: 0.5, color: Theme.inkAlpha(0.32) })
+                    .borderRadius(8)
+                    .onClick(() => {
+                      fetchAiPriceHint(this.model.trim(), this.baseUrl.trim())
+                        .then((h: AiPriceHintResp) => {
+                          if (h.ok) {
+                            this.priceIn = h.price_in.toFixed(2);
+                            this.priceOut = h.price_out.toFixed(2);
+                            this.testMsg = `${h.note}：输入 ¥${this.priceIn} / 输出 ¥${this.priceOut} 每百万 tok`;
+                            this.testOk = 1;
+                          }
+                        })
+                        .catch(() => {});
+                    })
+                }
+                .width('100%')
+                .alignItems(VerticalAlign.Center)
+                .margin({ top: 4 })
 
                 Row({ space: 8 }) {
                   Row({ space: 6 }) {

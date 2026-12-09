@@ -4540,6 +4540,16 @@ def _llm_expand_slang(raw_q: str, free_terms: list[str]) -> list[str]:
             data = json.loads(resp.read().decode("utf-8", "replace"))
         msg_obj = ((data.get("choices") or [{}])[0].get("message") or {})
         content = str(msg_obj.get("content") or msg_obj.get("reasoning_content") or "")
+        try:
+            import core.llm_ledger as _L
+            ti, to, tc = _L.extract_usage_tokens(data, prompt, content)
+            _L.record_llm_usage(
+                A.user_db, provider=base_url[:32], model=model,
+                tok_in=ti, tok_out=to, tok_cached=tc, status="ok",
+                feature="search_lexicon", note=raw_q[:40], now_iso=A.now_iso(),
+            )
+        except Exception:
+            pass
         m = re.search(r"\{[\s\S]*\}", content)
         if not m:
             return []
@@ -4645,6 +4655,16 @@ def _llm_decompose_query(raw_q: str) -> dict | None:
         data = json.loads(raw_body)
         msg_obj = ((data.get("choices") or [{}])[0].get("message") or {})
         content = str(msg_obj.get("content") or msg_obj.get("reasoning_content") or "")
+        try:
+            import core.llm_ledger as _L
+            ti, to, tc = _L.extract_usage_tokens(data, prompt, content)
+            _L.record_llm_usage(
+                A.user_db, provider=base_url[:32], model=model,
+                tok_in=ti, tok_out=to, tok_cached=tc, status="ok",
+                feature="search_plan", note=q_clean[:40], now_iso=A.now_iso(),
+            )
+        except Exception:
+            pass
         m = re.search(r"\{[\s\S]*\}", content)
         if not m:
             return None
@@ -6435,6 +6455,32 @@ def route_actor_contrast_box(handler, query, aid_s):
     return handler._json(resp_payload)
 
 
+def route_search_recommendations(handler, query, *_):
+    """个性化自然语言搜索推荐（GET /api/user/search/recommendations?mode=smart|classic&refresh=0|1&exclude=...）。
+    融合用户喜好、观看/搜索历史、真实库藏与可控随机性，返回搜索框灰色推荐占位词 + 动态推荐发现列表。
+    """
+    _mark_vision_activity()
+    mode = ((query.get("mode") or ["smart"])[0] or "smart").strip().lower()
+    if mode not in ("smart", "classic"):
+        mode = "smart"
+    refresh = ((query.get("refresh") or ["0"])[0] or "0").strip() == "1"
+    raw_excl = ((query.get("exclude") or [""])[0] or "").strip()
+    exclude = [x.strip() for x in raw_excl.split("|") if x.strip()][:30] if raw_excl else []
+    if _NL_SEARCH is None or not hasattr(_NL_SEARCH, "recommend_search_queries"):
+        return handler._json({
+            "ok": True,
+            "mode": mode,
+            "llm_enriched": False,
+            "placeholders": [],
+            "featured": [],
+            "pills": [],
+        })
+    import sys as _sys
+    V = _sys.modules[__name__]
+    res = _NL_SEARCH.recommend_search_queries(V, mode=mode, exclude=exclude, refresh=refresh)
+    return handler._json(res)
+
+
 def install(api) -> None:
     global A
     A = api
@@ -6467,5 +6513,6 @@ def install(api) -> None:
     api.route("POST", r"/api/user/vision/engine/backfill")(route_vision_engine_backfill)
     api.route("POST", r"/api/user/vision/warm/stop")(route_vision_warm_stop)
     api.route("POST", r"/api/user/vision/warm")(route_vision_warm)
+    api.route("GET", r"/api/user/search/recommendations")(route_search_recommendations)
     api.route("POST", r"/api/user/search/smart")(route_smart_search)
     api.route("POST", r"/api/user/search/feedback")(route_search_feedback)

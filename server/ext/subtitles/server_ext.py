@@ -1419,9 +1419,11 @@ def _lang_cn_name(code: str) -> str:
 
 
 def _load_llm_translate_cfg() -> dict | None:
-    """读取全站统一 AI 配置并校验预算护栏（与 plot_chapters 共用 ai_settings 与 llm_usage_log）。"""
+    """读取全站统一 AI 配置并校验预算护栏（与 core.llm_ledger 共用 ai_settings 与 llm_usage_log）。"""
     try:
+        import core.llm_ledger as _L
         with A.user_db() as conn:
+            _L.ensure_ledger_schema(conn)
             cfg = {str(r["key"]): str(r["val"]) for r in conn.execute("SELECT key, val FROM ai_settings").fetchall()}
             base = cfg.get("llm_base_url", "").strip().rstrip("/")
             key = cfg.get("llm_api_key", "").strip()
@@ -1429,20 +1431,20 @@ def _load_llm_translate_cfg() -> dict | None:
             if not base or not key or cfg.get("paused", "0") == "1":
                 return None
             max_tok = int(float(cfg.get("daily_max_tokens") or 200000))
-            today_prefix = datetime.now().strftime("%Y-%m-%d")
             r_tok = conn.execute(
-                "SELECT COALESCE(SUM(tokens_in + tokens_out), 0) FROM llm_usage_log WHERE created_at LIKE ?",
-                (today_prefix + "%",),
+                "SELECT COALESCE(SUM(tok_in + tok_out), 0) FROM llm_usage_log "
+                "WHERE date(created_at, 'localtime') = date('now', 'localtime')"
             ).fetchone()
             used_tok = int(r_tok[0] or 0) if r_tok else 0
             if used_tok >= max_tok:
                 return None
+            pin, pout = _L.load_pricing_from_conn(conn, model_override=model)
             return {
                 "base_url": base,
                 "api_key": key,
                 "model": model,
-                "price_in": float(cfg.get("llm_price_in") or 1.0),
-                "price_out": float(cfg.get("llm_price_out") or 2.0),
+                "price_in": pin,
+                "price_out": pout,
             }
     except Exception:
         return None
@@ -1478,11 +1480,12 @@ def _translate_subtitle_with_llm(
 
     tot_in = 0
     tot_out = 0
+    tot_cached = 0
     tok_lock = threading.Lock()
     no_think_flag = {"drop": False}
 
     def _run_batch(b_spec: tuple[int, list[tuple[str, str, str]], list[str]]) -> dict[int, str]:
-        nonlocal tot_in, tot_out
+        nonlocal tot_in, tot_out, tot_cached
         start_i, chunk, prev_ctx = b_spec
         lines_in = [f"{idx}: {c[2].replace(chr(10), ' / ')}" for idx, c in enumerate(chunk)]
         ctx_line = f"前文参考：{' | '.join(prev_ctx)}\n" if prev_ctx else ""
@@ -1531,12 +1534,18 @@ def _translate_subtitle_with_llm(
             return {}
         try:
             data = json.loads(body)
-            usage = data.get("usage") or {}
-            with tok_lock:
-                tot_in += int(usage.get("prompt_tokens") or 0)
-                tot_out += int(usage.get("completion_tokens") or 0)
             msg = ((data.get("choices") or [{}])[0].get("message") or {})
             content = str(msg.get("content") or "")
+            try:
+                import core.llm_ledger as _L
+                bi, bo, bc = _L.extract_usage_tokens(data, sys_p + usr_p, content)
+            except Exception:
+                usage = data.get("usage") or {}
+                bi, bo, bc = int(usage.get("prompt_tokens") or 0), int(usage.get("completion_tokens") or 0), 0
+            with tok_lock:
+                tot_in += bi
+                tot_out += bo
+                tot_cached += bc
             m_js = re.search(r"\{[\s\S]*\}", content)
             if not m_js:
                 return {}
@@ -1559,17 +1568,23 @@ def _translate_subtitle_with_llm(
         for bm in pool.map(_run_batch, batches):
             translated_map.update(bm)
 
-    # 记账到 llm_usage_log，纳入每日预算护栏
+    # 统一记账到 llm_usage_log，纳入实时成本账本与每日预算护栏
     if tot_in > 0 or tot_out > 0:
-        cost = (tot_in * cfg["price_in"] + tot_out * cfg["price_out"]) / 1_000_000.0
         try:
-            with A.user_db() as conn:
-                conn.execute(
-                    "INSERT INTO llm_usage_log(metadata_id, model, tokens_in, tokens_out, cost_usd, status, created_at) "
-                    "VALUES(?,?,?,?,?,?,?)",
-                    (item_id, cfg["model"], tot_in, tot_out, cost, "sub_translate", _now()),
-                )
-                conn.commit()
+            import core.llm_ledger as _L
+            _L.record_llm_usage(
+                A.user_db,
+                metadata_id=item_id,
+                provider=cfg["base_url"][:32],
+                model=cfg["model"],
+                tok_in=tot_in,
+                tok_out=tot_out,
+                tok_cached=tot_cached,
+                status="ok",
+                feature="sub_translate",
+                note=f"{lang_nm}→中 {len(translated_map)}/{len(cues)}条",
+                now_iso=_now(),
+            )
         except Exception:
             pass
 
@@ -3280,12 +3295,236 @@ def subtitles_javzimu_status(handler, query, *_):
     handler._json(_javzimu_status())
 
 
+# ---- 独立全库字幕预热自动入库守护（与剧情回填彻底解耦）----------------- #
+_SUB_WARM_WAKE = threading.Event()
+_SUB_WARM_STOP = threading.Event()
+_SUB_WARM_LOCK = threading.Lock()
+_SUB_WARM_STATE: dict = {
+    "running": False,
+    "done_today": 0,
+    "attempted_today": 0,
+    "current_mid": 0,
+    "current_number": "",
+    "last_note": "",
+    "day": "",
+}
+_SUB_WARM_DAEMON_STARTED = False
+
+
+def _sub_auto_warm_effective() -> tuple[bool, bool, str]:
+    """返回 (是否开启全库字幕自动入库, 是否随预热策略联动, warm_mode)。
+    当 ai_settings.sub_auto_warm 未显式设为 '0' 且 warm_mode 为 'backfill'/'new_only' 时自动联动开启；
+    也可通过 sub_auto_warm='1'/'0' 独立开关，彻底与剧情拆解回填脱钩。
+    """
+    try:
+        with A.user_db() as conn:
+            rows = conn.execute(
+                "SELECT key, val FROM ai_settings WHERE key IN ('warm_mode', 'sub_auto_warm', 'paused')"
+            ).fetchall()
+            cfg = {str(r[0]): str(r[1]) for r in rows}
+    except Exception:
+        cfg = {}
+    wm = (cfg.get("warm_mode") or "on_demand").strip()
+    sw = (cfg.get("sub_auto_warm") or "").strip()
+    if sw == "1":
+        return True, False, wm
+    if sw == "0":
+        return False, False, wm
+    if wm in ("backfill", "new_only"):
+        return True, True, wm
+    return False, False, wm
+
+
+def _pending_subtitle_warm_mids(limit: int = 8, new_only: bool = False) -> tuple[list[tuple[int, str]], int]:
+    """从 subtitle_health 挑出缺中文字幕且 7 天内未尝试自动补的影片（返回 (批次, 全库待补总数)）。"""
+    out: list[tuple[int, str]] = []
+    total_pending = 0
+    try:
+        with A.user_db() as conn:
+            recent_tried = {
+                int(r[0]) for r in conn.execute(
+                    "SELECT metadata_id FROM subtitle_auto_attempt "
+                    "WHERE attempted_at >= datetime('now', '-7 days')"
+                ).fetchall()
+            }
+            owned_mids = {
+                int(r[0]) for r in conn.execute("SELECT DISTINCT item_id FROM subtitle_owned").fetchall()
+            }
+            skipped_mids = {
+                int(r[0]) for r in conn.execute(
+                    "SELECT metadata_id FROM subtitle_search_queue WHERE state = 'skipped'"
+                ).fetchall()
+            }
+            rows = conn.execute(
+                "SELECT metadata_id, number FROM subtitle_health "
+                "WHERE status IN ('none', 'foreign', 'missing', 'no_cn') "
+                "ORDER BY CASE status WHEN 'none' THEN 0 ELSE 1 END, metadata_id DESC"
+            ).fetchall()
+        cand = [
+            (int(r[0]), str(r[1] or ""))
+            for r in rows
+            if int(r[0]) not in recent_tried and int(r[0]) not in owned_mids and int(r[0]) not in skipped_mids
+        ]
+        if new_only and cand:
+            try:
+                with A.amane_db() as mconn:
+                    fresh_ids = {
+                        int(r[0]) for r in mconn.execute(
+                            "SELECT id FROM metadata WHERE created_at >= datetime('now', '-3 days')"
+                        ).fetchall()
+                    }
+                cand = [c for c in cand if c[0] in fresh_ids]
+            except Exception:
+                pass
+        total_pending = len(cand)
+        out = cand[:limit]
+    except Exception:
+        pass
+    return out, total_pending
+
+
+def wake_subtitle_auto_warm() -> None:
+    """供内部/外部（如修改 warm_mode）立即唤醒全库字幕自动入库守护。"""
+    _SUB_WARM_STOP.clear()
+    _SUB_WARM_WAKE.set()
+
+
+def _subtitle_auto_warm_loop() -> None:
+    """独立后台温和补足全库字幕线程：
+    开启预热（或独立开启字幕自动入库）后立刻分波次自动搜索、综合评分、外语字幕 LLM 自动中译并正式落库，
+    无需等待剧情回填轮到才补字幕；遵守遇 429 自动退避、不绕过验证码底线。
+    """
+    _SUB_WARM_WAKE.wait(timeout=18.0)
+    while True:
+        _SUB_WARM_WAKE.clear()
+        try:
+            enabled, linked, wm = _sub_auto_warm_effective()
+            if enabled and not _SUB_WARM_STOP.is_set():
+                new_only = linked and wm == "new_only"
+                batch, pending_cnt = _pending_subtitle_warm_mids(limit=8, new_only=new_only)
+                today_s = datetime.now().strftime("%Y-%m-%d")
+                with _SUB_WARM_LOCK:
+                    if _SUB_WARM_STATE.get("day") != today_s:
+                        _SUB_WARM_STATE["day"] = today_s
+                        _SUB_WARM_STATE["done_today"] = 0
+                        _SUB_WARM_STATE["attempted_today"] = 0
+                if batch:
+                    with _SUB_WARM_LOCK:
+                        _SUB_WARM_STATE["running"] = True
+                    hit_429 = False
+                    ok_wave = 0
+                    for mid, num in batch:
+                        en_now, _, _ = _sub_auto_warm_effective()
+                        if not en_now or _SUB_WARM_STOP.is_set():
+                            break
+                        with _SUB_WARM_LOCK:
+                            _SUB_WARM_STATE["current_mid"] = mid
+                            _SUB_WARM_STATE["current_number"] = num or f"#{mid}"
+                        try:
+                            res = _auto_core(mid, per_source=3, min_score=60, prefer_lang="", dry_run=False)
+                        except Exception as exc:
+                            res = {"ok": False, "reason": str(exc)[:120], "errors": []}
+                        errs = res.get("errors") or []
+                        is_429 = any(isinstance(e, dict) and e.get("rate_limited") for e in errs)
+                        st = "ok" if (res.get("ok") and res.get("chosen")) else ("rate_limited" if is_429 else "miss")
+                        note = str(res.get("reason") or (f"已入库({res['chosen'].get('provider','')})" if st == "ok" else ""))[:120]
+                        if st != "rate_limited":
+                            try:
+                                with A.user_db() as conn:
+                                    conn.execute(
+                                        "INSERT INTO subtitle_auto_attempt(metadata_id, status, reason, attempted_at) "
+                                        "VALUES(?,?,?,?) ON CONFLICT(metadata_id) DO UPDATE SET "
+                                        "status=excluded.status, reason=excluded.reason, attempted_at=excluded.attempted_at",
+                                        (mid, st, note, _now()),
+                                    )
+                                    conn.commit()
+                            except Exception:
+                                pass
+                        with _SUB_WARM_LOCK:
+                            _SUB_WARM_STATE["attempted_today"] = int(_SUB_WARM_STATE.get("attempted_today") or 0) + 1
+                            if st == "ok":
+                                ok_wave += 1
+                                _SUB_WARM_STATE["done_today"] = int(_SUB_WARM_STATE.get("done_today") or 0) + 1
+                                _SUB_WARM_STATE["last_note"] = f"已自动入库 {num or ('#' + str(mid))}"
+                            elif is_429:
+                                _SUB_WARM_STATE["last_note"] = "触发源站限流，温和退避 10 分钟"
+                        if is_429:
+                            hit_429 = True
+                            break
+                        time.sleep(2.5)
+                    with _SUB_WARM_LOCK:
+                        _SUB_WARM_STATE["running"] = False
+                        _SUB_WARM_STATE["current_mid"] = 0
+                        _SUB_WARM_STATE["current_number"] = ""
+                    if ok_wave > 0 and not _scan_status()["scanning"]:
+                        _kick_scan(force=False)
+                    if hit_429:
+                        _SUB_WARM_WAKE.wait(timeout=600.0)
+                        continue
+                    if pending_cnt > len(batch):
+                        _SUB_WARM_WAKE.wait(timeout=45.0)
+                        continue
+        except Exception as exc:
+            with _SUB_WARM_LOCK:
+                _SUB_WARM_STATE["running"] = False
+            A.log(f"WARN subtitles 自动预热入库异常: {exc}")
+        _SUB_WARM_WAKE.wait(timeout=180.0)
+
+
+def subtitles_auto_warm_get(handler, query, *_):
+    """GET /api/user/subtitles/auto-warm — 查询全库字幕独立自动补齐状态。"""
+    enabled, linked, wm = _sub_auto_warm_effective()
+    _, pending_cnt = _pending_subtitle_warm_mids(limit=1, new_only=(linked and wm == "new_only"))
+    with _SUB_WARM_LOCK:
+        st = dict(_SUB_WARM_STATE)
+    jv = _javzimu_status()
+    handler._json({
+        "ok": True,
+        "enabled": enabled,
+        "mode_linked": linked,
+        "warm_mode": wm,
+        "running": bool(st.get("running")),
+        "pending_count": pending_cnt,
+        "done_today": int(st.get("done_today") or 0),
+        "attempted_today": int(st.get("attempted_today") or 0),
+        "current_number": str(st.get("current_number") or ""),
+        "last_note": str(st.get("last_note") or ""),
+        "javzimu_need_captcha": bool(jv.get("need_captcha")),
+    })
+
+
+def subtitles_auto_warm_post(handler, query, *_):
+    """POST /api/user/subtitles/auto-warm — 独立开关/唤醒全库字幕自动补齐入库。"""
+    body = handler._body()
+    if "enabled" in body:
+        val = "1" if bool(body["enabled"]) else "0"
+        try:
+            with A.user_db() as conn:
+                conn.execute(
+                    "INSERT INTO ai_settings(key, val) VALUES('sub_auto_warm', ?) "
+                    "ON CONFLICT(key) DO UPDATE SET val=excluded.val",
+                    (val,),
+                )
+                conn.commit()
+        except Exception:
+            pass
+        if val == "1":
+            wake_subtitle_auto_warm()
+        else:
+            _SUB_WARM_STOP.set()
+    elif body.get("wake"):
+        wake_subtitle_auto_warm()
+    return subtitles_auto_warm_get(handler, query)
+
+
 ROUTES = [
     ("GET", r"/api/user/subtitles/search", subtitles_search),
     ("POST", r"/api/user/subtitles/score", subtitles_score),
     ("GET", r"/api/user/subtitles/captcha", subtitles_captcha_challenge),
     ("POST", r"/api/user/subtitles/captcha", subtitles_captcha_verify),
     ("GET", r"/api/user/subtitles/javzimu/status", subtitles_javzimu_status),
+    ("GET", r"/api/user/subtitles/auto-warm", subtitles_auto_warm_get),
+    ("POST", r"/api/user/subtitles/auto-warm", subtitles_auto_warm_post),
     ("POST", r"/api/user/subtitles/save", subtitles_save),
     ("POST", r"/api/user/subtitles/auto", subtitles_auto),
     ("GET", r"/api/user/subtitles/auto/tasks", subtitles_auto_tasks),
@@ -3371,6 +3610,12 @@ def install(api) -> dict:
         " done INTEGER DEFAULT 0, ok_count INTEGER DEFAULT 0,"
         " results TEXT, note TEXT, error TEXT,"
         " created_at TEXT, updated_at TEXT, finished_at TEXT);")
+    api.add_ddl(
+        "CREATE TABLE IF NOT EXISTS subtitle_auto_attempt ("
+        " metadata_id INTEGER PRIMARY KEY,"
+        " status TEXT NOT NULL,"
+        " reason TEXT NOT NULL DEFAULT '',"
+        " attempted_at TEXT NOT NULL);")
     # 重启恢复：上次进程里还在跑/排队的任务，重启后线程没了 → 标 interrupted，
     # 不假装「进行中」骗用户；已完成/取消/失败的原样保留供回看。
     try:
@@ -3411,4 +3656,8 @@ def install(api) -> dict:
             time.sleep(_HEALTH_WARM_INTERVAL)
 
     threading.Thread(target=_warm_loop, name="subtitle-health-warm-loop", daemon=True).start()
+    global _SUB_WARM_DAEMON_STARTED
+    if not _SUB_WARM_DAEMON_STARTED:
+        _SUB_WARM_DAEMON_STARTED = True
+        threading.Thread(target=_subtitle_auto_warm_loop, name="subtitle-auto-warm-loop", daemon=True).start()
     return {"id": "subtitles", "enabled": True, "scope": "public"}

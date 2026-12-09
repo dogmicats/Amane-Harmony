@@ -219,16 +219,22 @@ interface SmartSearchResp {
   pin_spec?: SmartPinSpec;
 }
 
-interface SmartGuideGroup {
+interface SearchRecItem {
+  query: string;
   label: string;
-  items: string[];
+  reason: string;
+  bucket: string;
+  hits: number;
 }
 
-const SMART_GUIDE_GROUPS: SmartGuideGroup[] = [
-  { label: '组合', items: ['学生制服 黑丝 不要合集', '桃乃木香奈 黑丝'] },
-  { label: '条件', items: ['25岁以下', '25岁以下 中文字幕 2024', 'E杯以上 170以上'] },
-  { label: '桥段', items: ['把柄胁迫', '温泉出差', '不要NTR 职场'] }
-];
+interface SearchRecResp {
+  ok: boolean;
+  mode?: string;
+  llm_enriched?: boolean;
+  placeholders?: string[];
+  featured?: SearchRecItem[];
+  pills?: SearchRecItem[];
+}
 
 /** 「1.3.47」→ [1,3,47]；非法段按 0 算（服务端可能回 `dev` 之类）。 */
 function verParts(ver: string): number[] {
@@ -556,10 +562,17 @@ struct SearchPage {
   @State smartRelaxedReason: string = '';
   @State showPartial: boolean = false;
   @State searchError: string = '';
+  /** 个性化推荐搜索（搜索框灰色推荐词 + 推荐发现卡 + 灵感胶囊） */
+  @State recPlaceholders: string[] = [];
+  @State recPhIdx: number = 0;
+  @State recFeatured: SearchRecItem[] = [];
+  @State recPills: SearchRecItem[] = [];
+  @State recLoading: boolean = false;
   private seq: number = 0;
   private sugSeq: number = 0;
   private sugTimer: number = -1;
   private clearTimer: number = -1;
+  private phTimer: number = -1;
   /**
    * 联想的两个「看得见」的状态（2026-11-17 九改）。
    *
@@ -578,6 +591,12 @@ struct SearchPage {
     // 探测大模型 API 是否已配置：未配置自动降级旧版基础搜索，配置后自动启用 AI 智能搜索
     this.probeAiConfig();
     this.probeVisionOnboard();
+    // 优先秒读预取缓存，再异步拉取最新个性化推荐词（零白屏闪烁）
+    const cachedRec: string | undefined = AppStorage.get<string>('amaneSearchRecJson');
+    if (cachedRec !== undefined && cachedRec.length > 2) {
+      this.applyRecPayload(cachedRec);
+    }
+    this.loadRecommendations(false);
     this.fAgeGender = Store.I.prefString(PREF_AGE_GENDER, 'female');
     // 从分类页点「自建系列 / 自建标签」进来时直接带上词（2.5.5.4）
     this.applyIncomingKeyword();
@@ -606,6 +625,10 @@ struct SearchPage {
     if (this.clearTimer >= 0) {
       clearTimeout(this.clearTimer);
       this.clearTimer = -1;
+    }
+    if (this.phTimer >= 0) {
+      clearInterval(this.phTimer);
+      this.phTimer = -1;
     }
   }
 
@@ -826,6 +849,9 @@ struct SearchPage {
       this.aiConfigured = configured;
       this.aiPaused = paused;
       this.smartMode = ready;
+      if (prevSmart !== ready) {
+        this.loadRecommendations(false);
+      }
       // 若从配置页刚配好 API 返回且已有搜索词，自动平滑升级重跑一次智能搜索
       if (!prevSmart && ready && this.searched && this.keyword.trim().length > 0) {
         this.runSmartSearch(this.keyword.trim());
@@ -866,6 +892,124 @@ struct SearchPage {
 
   private openAiSetup(): void {
     router.pushUrl({ url: this.aiConfigured && this.aiPaused ? 'pages/SettingsAiPage' : 'pages/AiApiConfigPage' });
+  }
+
+  private startPlaceholderRotation(): void {
+    if (this.phTimer >= 0) {
+      clearInterval(this.phTimer);
+      this.phTimer = -1;
+    }
+    if (this.recPlaceholders.length <= 1) {
+      return;
+    }
+    this.phTimer = setInterval(() => {
+      if (this.keyword.trim().length === 0 && !this.searched && this.recPlaceholders.length > 1) {
+        this.recPhIdx = (this.recPhIdx + 1) % this.recPlaceholders.length;
+      }
+    }, 5500);
+  }
+
+  private applyRecPayload(raw: string): void {
+    try {
+      const obj = JSON.parse(raw) as SearchRecResp;
+      if (obj === undefined || obj === null || obj.ok !== true) {
+        return;
+      }
+      if (Array.isArray(obj.placeholders) && obj.placeholders.length > 0) {
+        const phs: string[] = [];
+        for (let i = 0; i < obj.placeholders.length; i++) {
+          const s: string = String(obj.placeholders[i] || '').trim();
+          if (s.length > 0) {
+            phs.push(s);
+          }
+        }
+        if (phs.length > 0) {
+          this.recPlaceholders = phs;
+          this.recPhIdx = 0;
+          this.startPlaceholderRotation();
+        }
+      }
+      if (Array.isArray(obj.featured)) {
+        this.recFeatured = obj.featured.slice(0, 4);
+      }
+      if (Array.isArray(obj.pills)) {
+        this.recPills = obj.pills.slice(0, 8);
+      }
+    } catch (_e) {
+      // ignore malformed payload
+    }
+  }
+
+  private async loadRecommendations(isRefresh: boolean = false): Promise<void> {
+    if (this.recLoading && isRefresh) {
+      return;
+    }
+    this.recLoading = true;
+    try {
+      const mode: string = this.smartMode ? 'smart' : 'classic';
+      const exclList: string[] = [];
+      if (isRefresh) {
+        for (let i = 0; i < this.recFeatured.length; i++) {
+          exclList.push(this.recFeatured[i].query);
+        }
+        for (let i = 0; i < this.recPills.length; i++) {
+          exclList.push(this.recPills[i].query);
+        }
+      }
+      const exclQs: string = exclList.length > 0
+        ? `&exclude=${encodeURIComponent(exclList.slice(0, 16).join('|'))}` : '';
+      const url: string = `${Store.I.user}/api/user/search/recommendations?mode=${mode}&refresh=${isRefresh ? 1 : 0}${exclQs}`;
+      const raw: string = await httpGet(url, Store.I.token, 10000);
+      this.applyRecPayload(raw);
+      AppStorage.setOrCreate<string>('amaneSearchRecJson', raw);
+    } catch (_err) {
+      // 静默容错，保留已有缓存或默认占位提示
+    } finally {
+      this.recLoading = false;
+    }
+  }
+
+  /** 当前可供「空输入一键直搜」的灰色推荐词。 */
+  private currentSearchablePlaceholder(): string {
+    if (this.recPlaceholders.length === 0) {
+      return '';
+    }
+    const idx: number = this.recPhIdx % this.recPlaceholders.length;
+    return (this.recPlaceholders[idx] || '').trim();
+  }
+
+  private activeGrayPlaceholder(): string {
+    const rec: string = this.currentSearchablePlaceholder();
+    if (rec.length > 0) {
+      return rec;
+    }
+    return this.smartMode ? '输入你想看的画面、演员或剧情' : '搜番号、片名、演员或标签';
+  }
+
+  private recBucketColor(bucket: string): string {
+    if (bucket === 'taste') {
+      return '#FFFF8EB8';
+    }
+    if (bucket === 'history') {
+      return '#FFC4B5FD';
+    }
+    if (bucket === 'inventory') {
+      return '#FFFFD06B';
+    }
+    return '#FF7DD3FC';
+  }
+
+  private recBucketBg(bucket: string): string {
+    if (bucket === 'taste') {
+      return '#24FF5E99';
+    }
+    if (bucket === 'history') {
+      return '#248B5CF6';
+    }
+    if (bucket === 'inventory') {
+      return '#24F5A623';
+    }
+    return '#2438BDF8';
   }
 
   /** 服务端认不认「拼音 / 繁简 / qmode」这套：版本号未知时一律当不认。 */
@@ -1181,15 +1325,20 @@ struct SearchPage {
     }
   }
 
-  /** 点「搜索」按钮或回车：切到完整结果，联想列表退场。 */
+  /** 点「搜索」按钮或回车：空输入时自动按灰色推荐词一键直搜（成熟搜索栏体验）。 */
   private commitSearch(): void {
     if (this.sugTimer >= 0) {
       clearTimeout(this.sugTimer);
       this.sugTimer = -1;
     }
-    const q: string = this.keyword.trim();
+    let q: string = this.keyword.trim();
     if (q.length === 0) {
-      return;
+      const ph: string = this.currentSearchablePlaceholder();
+      if (ph.length === 0) {
+        return;
+      }
+      this.keyword = ph;
+      q = ph;
     }
     this.recordHistory(q);
     if (this.smartMode) {
@@ -2037,223 +2186,334 @@ struct SearchPage {
     .justifyContent(FlexAlign.Center)
   }
 
-  /**
-   * 空态：上面是搜索历史（点一下直接再搜），下面是使用提示。
-   * 历史放服务端，重装包 / 换设备都还在 —— 与收藏、观看记录同一套思路。
-   */
   @Builder
-  IdlePanel() {
-    Column({ space: 16 }) {
-      // 联想的两态提示（2026-11-17 九改）：慢网 / 服务端出错都得让人看见，
-      // 否则「还在等」和「已经失败」在界面上长得一模一样。
-      if (this.sugError.length > 0) {
-        Row({ space: 8 }) {
-          Text(this.sugError)
-            .fontSize(11)
-            .fontColor('#FFB74D')
-            .layoutWeight(1)
-          Text('重试')
-            .fontSize(11)
-            .fontColor(Theme.ACCENT)
-            .padding({ left: 6, right: 2, top: 2, bottom: 2 })
-            .onClick(() => {
-              const q: string = this.keyword.trim();
-              if (q.length > 0) {
-                this.suggest(q);
-              }
-            })
-        }
-        .width('100%')
-        .padding({ left: 10, right: 10, top: 7, bottom: 7 })
-        .backgroundColor('#26FFB74D')
-        .borderRadius(8)
-      } else if (this.sugLoading) {
-        Row({ space: 8 }) {
-          LoadingProgress()
-            .width(14)
-            .height(14)
-            .color(Theme.ACCENT)
-          Text('正在联想…')
+  RecFeaturedCard(item: SearchRecItem) {
+    Column({ space: 6 }) {
+      Row({ space: 6 }) {
+        Text(item.reason.length > 0 ? item.reason : '为你推荐')
+          .fontSize(9.5)
+          .fontWeight(FontWeight.Medium)
+          .fontColor(this.recBucketColor(item.bucket))
+          .padding({ left: 6, right: 6, top: 2, bottom: 2 })
+          .backgroundColor(this.recBucketBg(item.bucket))
+          .borderRadius(6)
+        Blank()
+        if (item.hits > 0) {
+          Text(`约 ${item.hits} 部`)
+            .fontSize(9.5)
+            .fontColor(Theme.TEXT_FAINT)
+            .fontFeature('"tnum" 1')
+        } else {
+          Text('↗')
             .fontSize(11)
             .fontColor(Theme.TEXT_FAINT)
         }
-        .width('100%')
       }
+      .width('100%')
+      .alignItems(VerticalAlign.Center)
 
-      if (this.hist.length > 0) {
-        Column({ space: 8 }) {
-          Row({ space: 6 }) {
-            Text('搜索历史')
-              .fontSize(12)
-              .fontWeight(FontWeight.Medium)
-              .fontColor(Theme.TEXT_DIM)
-            Blank()
-            Text(this.confirmClear ? '再点一次清空' : '清空')
+      Text(item.label)
+        .fontSize(12.5)
+        .fontWeight(FontWeight.Medium)
+        .fontColor(Theme.TEXT)
+        .lineHeight(18)
+        .maxLines(2)
+        .textOverflow({ overflow: TextOverflow.Ellipsis })
+        .width('100%')
+    }
+    .layoutWeight(1)
+    .height(74)
+    .justifyContent(FlexAlign.SpaceBetween)
+    .alignItems(HorizontalAlign.Start)
+    .padding({ left: 11, right: 11, top: 9, bottom: 9 })
+    .backgroundColor(Theme.CARD)
+    .border({ width: 0.6, color: '#1FFFFFFF' })
+    .borderRadius(13)
+    .onClick(() => {
+      this.useHistory(item.query);
+    })
+  }
+
+  /**
+   * 空态：搜索历史 + 基于喜好/历史/库存/随机性的动态「推荐搜索」（含换一批）。
+   */
+  @Builder
+  IdlePanel() {
+    Scroll() {
+      Column({ space: 16 }) {
+        // 联想的两态提示
+        if (this.sugError.length > 0) {
+          Row({ space: 8 }) {
+            Text(this.sugError)
               .fontSize(11)
-              .fontColor(this.confirmClear ? Theme.DANGER : Theme.TEXT_FAINT)
-              .padding({ left: 8, right: 8, top: 4, bottom: 4 })
+              .fontColor('#FFB74D')
+              .layoutWeight(1)
+            Text('重试')
+              .fontSize(11)
+              .fontColor(Theme.ACCENT)
+              .padding({ left: 6, right: 2, top: 2, bottom: 2 })
               .onClick(() => {
-                this.onClear();
+                const q: string = this.keyword.trim();
+                if (q.length > 0) {
+                  this.suggest(q);
+                }
               })
           }
           .width('100%')
-
-          Flex({ wrap: FlexWrap.Wrap }) {
-            ForEach(this.hist, (h: SearchHistoryItem) => {
-              Row({ space: 5 }) {
-                Text(h.q)
-                  .fontSize(12)
-                  .fontColor(Theme.TEXT)
-                  .maxLines(1)
-                  .constraintSize({ maxWidth: 180 })
-                  .textOverflow({ overflow: TextOverflow.Ellipsis })
-                // 单条删除：胶囊右侧的小叉，别让人为了删一条去点「清空」
-                Text('✕')
-                  .fontSize(10)
-                  .fontColor(Theme.TEXT_FAINT)
-                  .padding({ left: 2, right: 2, top: 2, bottom: 2 })
-                  .onClick(() => {
-                    this.delHistory(h.q);
-                  })
-              }
-              .padding({ left: 10, right: 8, top: 6, bottom: 6 })
-              .backgroundColor(Theme.CARD)
-              .borderRadius(14)
-              .margin({ right: 8, bottom: 8 })
-              .onClick(() => {
-                this.useHistory(h.q);
-              })
-            }, (h: SearchHistoryItem) => `sh-${h.q}`)
-          }
-          .width('100%')
-        }
-        .width('100%')
-      }
-
-      if (this.smartMode) {
-        Column({ space: 12 }) {
-          Row({ space: 6 }) {
-            Text('试试这样搜')
-              .fontSize(12)
-              .fontWeight(FontWeight.Medium)
-              .fontColor(Theme.TEXT_DIM)
-            Blank()
-            Text('多词默认同时满足')
-              .fontSize(10.5)
+          .padding({ left: 10, right: 10, top: 7, bottom: 7 })
+          .backgroundColor('#26FFB74D')
+          .borderRadius(8)
+        } else if (this.sugLoading) {
+          Row({ space: 8 }) {
+            LoadingProgress()
+              .width(14)
+              .height(14)
+              .color(Theme.ACCENT)
+            Text('正在联想…')
+              .fontSize(11)
               .fontColor(Theme.TEXT_FAINT)
           }
           .width('100%')
+        }
 
-          ForEach(SMART_GUIDE_GROUPS, (grp: SmartGuideGroup) => {
-            Row({ space: 8 }) {
-              Text(grp.label)
-                .fontSize(10.5)
-                .fontColor(Theme.ACCENT_INK)
-                .padding({ left: 7, right: 7, top: 3, bottom: 3 })
-                .backgroundColor(Theme.accentAlpha(0.14))
-                .borderRadius(8)
-                .margin({ top: 3 })
-              Flex({ wrap: FlexWrap.Wrap }) {
-                ForEach(grp.items, (ex: string) => {
-                  Text(ex)
+        if (this.hist.length > 0) {
+          Column({ space: 8 }) {
+            Row({ space: 6 }) {
+              Text('搜索历史')
+                .fontSize(12)
+                .fontWeight(FontWeight.Medium)
+                .fontColor(Theme.TEXT_DIM)
+              Blank()
+              Text(this.confirmClear ? '再点一次清空' : '清空')
+                .fontSize(11)
+                .fontColor(this.confirmClear ? Theme.DANGER : Theme.TEXT_FAINT)
+                .padding({ left: 8, right: 8, top: 4, bottom: 4 })
+                .onClick(() => {
+                  this.onClear();
+                })
+            }
+            .width('100%')
+
+            Flex({ wrap: FlexWrap.Wrap }) {
+              ForEach(this.hist, (h: SearchHistoryItem) => {
+                Row({ space: 5 }) {
+                  Text(h.q)
                     .fontSize(12)
                     .fontColor(Theme.TEXT)
-                    .padding({ left: 11, right: 11, top: 5.5, bottom: 5.5 })
-                    .backgroundColor(Theme.CARD)
-                    .border({ width: 0.5, color: '#22FFFFFF' })
-                    .borderRadius(13)
-                    .margin({ right: 7, bottom: 7 })
+                    .maxLines(1)
+                    .constraintSize({ maxWidth: 180 })
+                    .textOverflow({ overflow: TextOverflow.Ellipsis })
+                  Text('✕')
+                    .fontSize(10)
+                    .fontColor(Theme.TEXT_FAINT)
+                    .padding({ left: 2, right: 2, top: 2, bottom: 2 })
                     .onClick(() => {
-                      this.useHistory(ex);
+                      this.delHistory(h.q);
                     })
-                }, (ex: string) => `sex-${grp.label}-${ex}`)
+                }
+                .padding({ left: 10, right: 8, top: 6, bottom: 6 })
+                .backgroundColor(Theme.CARD)
+                .borderRadius(14)
+                .margin({ right: 8, bottom: 8 })
+                .onClick(() => {
+                  this.useHistory(h.q);
+                })
+              }, (h: SearchHistoryItem) => `sh-${h.q}`)
+            }
+            .width('100%')
+          }
+          .width('100%')
+        }
+
+        // 动态「推荐搜索」发现区（取代固定模板，融合喜好/观看历史/真实库藏/随机探索）
+        if (this.recFeatured.length > 0 || this.recPills.length > 0) {
+          Column({ space: 11 }) {
+            Row({ space: 6 }) {
+              SymbolGlyph($r('sys.symbol.wand_and_stars'))
+                .fontSize(12.5)
+                .fontColor([Theme.ACCENT_INK])
+              Text('推荐搜索')
+                .fontSize(13)
+                .fontWeight(FontWeight.Bold)
+                .fontColor(Theme.TEXT)
+              Text('懂你偏好 · 结合库藏')
+                .fontSize(10)
+                .fontColor(Theme.TEXT_FAINT)
+              Blank()
+              Row({ space: 4 }) {
+                if (this.recLoading) {
+                  LoadingProgress()
+                    .width(11)
+                    .height(11)
+                    .color(Theme.ACCENT_INK)
+                } else {
+                  SymbolGlyph($r('sys.symbol.arrow_clockwise'))
+                    .fontSize(11)
+                    .fontColor([Theme.ACCENT_INK])
+                }
+                Text('换一批')
+                  .fontSize(11)
+                  .fontWeight(FontWeight.Medium)
+                  .fontColor(Theme.ACCENT_INK)
               }
+              .padding({ left: 9, right: 9, top: 4, bottom: 4 })
+              .backgroundColor(Theme.accentAlpha(0.14))
+              .border({ width: 0.5, color: Theme.inkAlpha(0.28) })
+              .borderRadius(11)
+              .onClick(() => {
+                this.loadRecommendations(true);
+              })
+            }
+            .width('100%')
+            .alignItems(VerticalAlign.Center)
+
+            // 2x2 精选推荐发现卡（4 大维度各出 1 张：偏好 / 历史延伸 / 库藏新入库 / 换换口味）
+            if (this.recFeatured.length > 0) {
+              Column({ space: 8 }) {
+                Row({ space: 8 }) {
+                  this.RecFeaturedCard(this.recFeatured[0])
+                  if (this.recFeatured.length > 1) {
+                    this.RecFeaturedCard(this.recFeatured[1])
+                  } else {
+                    Blank().layoutWeight(1)
+                  }
+                }
+                .width('100%')
+
+                if (this.recFeatured.length > 2) {
+                  Row({ space: 8 }) {
+                    this.RecFeaturedCard(this.recFeatured[2])
+                    if (this.recFeatured.length > 3) {
+                      this.RecFeaturedCard(this.recFeatured[3])
+                    } else {
+                      Blank().layoutWeight(1)
+                    }
+                  }
+                  .width('100%')
+                }
+              }
+              .width('100%')
+            }
+
+            // 丰富灵感发现胶囊
+            if (this.recPills.length > 0) {
+              Flex({ wrap: FlexWrap.Wrap }) {
+                ForEach(this.recPills, (it: SearchRecItem, idx: number) => {
+                  Row({ space: 5 }) {
+                    Column()
+                      .width(5)
+                      .height(5)
+                      .borderRadius(2.5)
+                      .backgroundColor(this.recBucketColor(it.bucket))
+                    Text(it.label)
+                      .fontSize(12)
+                      .fontColor(Theme.TEXT)
+                      .maxLines(1)
+                      .constraintSize({ maxWidth: 210 })
+                      .textOverflow({ overflow: TextOverflow.Ellipsis })
+                  }
+                  .alignItems(VerticalAlign.Center)
+                  .padding({ left: 10, right: 11, top: 6, bottom: 6 })
+                  .backgroundColor(Theme.CARD)
+                  .border({ width: 0.55, color: '#20FFFFFF' })
+                  .borderRadius(14)
+                  .margin({ right: 8, bottom: 8 })
+                  .onClick(() => {
+                    this.useHistory(it.query);
+                  })
+                }, (it: SearchRecItem, idx: number) => `rpill-${idx}-${it.query}`)
+              }
+              .width('100%')
+            }
+
+            Text(this.smartMode
+              ? '空输入直接点搜索可搜上方灰色词 · 支持自然语言、实拍年龄罩杯、桥段与「不要」排除'
+              : '空输入直接点搜索可搜上方灰色词 · 点击任意推荐词立即检索库存')
+              .fontSize(10.5)
+              .fontColor(Theme.TEXT_FAINT)
+              .lineHeight(16)
+              .width('100%')
+          }
+          .width('100%')
+          .padding({ top: 2 })
+        }
+
+        if (!this.smartMode && this.aiKnown) {
+          // 未配置大模型 API 或已暂停：旧版基础搜索下提供克制的升级引导卡
+          Column({ space: 10 }) {
+            Row({ space: 11 }) {
+              Stack() {
+                SymbolGlyph($r('sys.symbol.wand_and_stars'))
+                  .fontSize(17)
+                  .fontColor(['#E9D5FF'])
+              }
+              .width(38)
+              .height(38)
+              .borderRadius(12)
+              .linearGradient({
+                angle: 135,
+                colors: [[Theme.ACCENT, 0.0], ['#8B5CF6', 1.0]]
+              })
+
+              Column({ space: 3 }) {
+                Text(this.aiConfigured && this.aiPaused ? 'AI 智能搜索已暂停' : '配置 AI 接口，升级语义搜片')
+                  .fontSize(13.5)
+                  .fontWeight(FontWeight.Bold)
+                  .fontColor(Theme.TEXT)
+                Text(this.aiConfigured && this.aiPaused
+                  ? '当前已自动回落为基础搜索，恢复运行后可继续使用自然语言搜片'
+                  : '当前使用基础关键词搜索；前往「我的 → AI 接口配置」填写 API 即可解锁自然语言找片、剧照搜图与剧情桥段直达')
+                  .fontSize(11)
+                  .fontColor(Theme.TEXT_DIM)
+                  .lineHeight(16)
+              }
+              .alignItems(HorizontalAlign.Start)
               .layoutWeight(1)
             }
             .width('100%')
             .alignItems(VerticalAlign.Top)
-          }, (grp: SmartGuideGroup) => `sgrp-${grp.label}`)
 
-          Text('支持演员中文别名、实拍年龄、罩杯身高、年份字幕、剧情台词与「不要/排除」过滤')
-            .fontSize(10.5)
-            .fontColor(Theme.TEXT_FAINT)
-            .lineHeight(16)
+            Row({ space: 8 }) {
+              Text(this.aiConfigured && this.aiPaused ? '去恢复运行 ›' : '去配置 AI 接口 ›')
+                .fontSize(12)
+                .fontWeight(FontWeight.Medium)
+                .fontColor('#FFFFFF')
+                .padding({ left: 13, right: 13, top: 7, bottom: 7 })
+                .linearGradient({
+                  angle: 125,
+                  colors: [[Theme.ACCENT, 0.0], ['#8B5CF6', 1.0]]
+                })
+                .borderRadius(14)
+                .onClick(() => {
+                  this.openAiSetup();
+                })
+              Text('支持任意 OpenAI 兼容接口')
+                .fontSize(10.5)
+                .fontColor(Theme.TEXT_FAINT)
+            }
             .width('100%')
-            .padding({ top: 2 })
-        }
-        .width('100%')
-        .padding({ top: 4 })
-      } else if (this.aiKnown) {
-        // 未配置大模型 API 或已暂停：旧版基础搜索下提供克制的升级引导卡
-        Column({ space: 10 }) {
-          Row({ space: 11 }) {
-            Stack() {
-              SymbolGlyph($r('sys.symbol.wand_and_stars'))
-                .fontSize(17)
-                .fontColor(['#E9D5FF'])
-            }
-            .width(38)
-            .height(38)
-            .borderRadius(12)
-            .linearGradient({
-              angle: 135,
-              colors: [[Theme.ACCENT, 0.0], ['#8B5CF6', 1.0]]
-            })
-
-            Column({ space: 3 }) {
-              Text(this.aiConfigured && this.aiPaused ? 'AI 智能搜索已暂停' : '配置 AI 接口，升级语义搜片')
-                .fontSize(13.5)
-                .fontWeight(FontWeight.Bold)
-                .fontColor(Theme.TEXT)
-              Text(this.aiConfigured && this.aiPaused
-                ? '当前已自动回落为基础搜索，恢复运行后可继续使用自然语言搜片'
-                : '当前使用基础关键词搜索；前往「我的 → AI 接口配置」填写 API 即可解锁自然语言找片、剧照搜图与剧情桥段直达')
-                .fontSize(11)
-                .fontColor(Theme.TEXT_DIM)
-                .lineHeight(16)
-            }
-            .alignItems(HorizontalAlign.Start)
-            .layoutWeight(1)
+            .alignItems(VerticalAlign.Center)
           }
           .width('100%')
-          .alignItems(VerticalAlign.Top)
-
-          Row({ space: 8 }) {
-            Text(this.aiConfigured && this.aiPaused ? '去恢复运行 ›' : '去配置 AI 接口 ›')
-              .fontSize(12)
-              .fontWeight(FontWeight.Medium)
-              .fontColor('#FFFFFF')
-              .padding({ left: 13, right: 13, top: 7, bottom: 7 })
-              .linearGradient({
-                angle: 125,
-                colors: [[Theme.ACCENT, 0.0], ['#8B5CF6', 1.0]]
-              })
-              .borderRadius(14)
-              .onClick(() => {
-                this.openAiSetup();
-              })
-            Text('支持任意 OpenAI 兼容接口')
-              .fontSize(10.5)
-              .fontColor(Theme.TEXT_FAINT)
-          }
-          .width('100%')
-          .alignItems(VerticalAlign.Center)
+          .padding(14)
+          .backgroundColor(Theme.CARD)
+          .linearGradient({
+            angle: 135,
+            colors: [[Theme.accentAlpha(0.12), 0.0], ['#00000000', 0.72]]
+          })
+          .borderRadius(16)
+          .border({ width: 0.75, color: Theme.inkAlpha(0.28) })
+          .margin({ top: 4 })
         }
-        .width('100%')
-        .padding(14)
-        .backgroundColor(Theme.CARD)
-        .linearGradient({
-          angle: 135,
-          colors: [[Theme.accentAlpha(0.12), 0.0], ['#00000000', 0.72]]
-        })
-        .borderRadius(16)
-        .border({ width: 0.75, color: Theme.inkAlpha(0.28) })
-        .margin({ top: 4 })
+
+        Blank().height(24)
       }
+      .width('100%')
+      .padding({ left: Theme.PAGE_PAD, right: Theme.PAGE_PAD, top: 10 })
     }
     .width('100%')
     .layoutWeight(1)
-    .padding({ left: Theme.PAGE_PAD, right: Theme.PAGE_PAD, top: 10 })
+    .scrollBar(BarState.Off)
   }
 
   /**
@@ -2509,9 +2769,7 @@ struct SearchPage {
         })
         TextInput({
           text: this.keyword,
-          placeholder: this.smartMode
-            ? '搜演员、条件组合或剧情（如：学生制服 黑丝）'
-            : '搜番号、片名、演员或标签'
+          placeholder: this.activeGrayPlaceholder()
         })
           .layoutWeight(1)
           .height(38)

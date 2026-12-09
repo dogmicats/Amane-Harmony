@@ -59,15 +59,18 @@ def _bf_stage(mid: int, stage: str) -> None:
     if _BACKFILL_RUNNING and int(_BACKFILL_LIVE.get("current_mid") or 0) == int(mid):
         _BACKFILL_LIVE["current_stage"] = stage
 
+import core.llm_ledger as _LEDGER
+
 DEFAULT_AI_SETTINGS: dict[str, str] = {
     "llm_base_url": "",
     "llm_api_key": "",
     "llm_model": "deepseek-chat",
-    "llm_price_in": "1.00",          # 人民币 元 / 1M input tokens
-    "llm_price_out": "2.00",         # 人民币 元 / 1M output tokens
+    "llm_price_in": f"{_LEDGER.DEFAULT_PRICE_IN_CNY:.2f}",          # 人民币 元 / 1M input tokens
+    "llm_price_out": f"{_LEDGER.DEFAULT_PRICE_OUT_CNY:.2f}",        # 人民币 元 / 1M output tokens
     "daily_max_films": "20",
     "daily_max_tokens": "200000",
     "warm_mode": "on_demand",       # on_demand | new_only | backfill
+    "backfill_offpeak_only": "0",   # 0=全时执行 | 1=仅闲时（5折）执行后台回填
     "paused": "0",
     "pause_reason": "",
     "asr_base_url": "",
@@ -173,8 +176,8 @@ DDL = [
         base_url TEXT NOT NULL,
         api_key TEXT NOT NULL DEFAULT '',
         model TEXT NOT NULL DEFAULT '',
-        price_in REAL NOT NULL DEFAULT 1.0,
-        price_out REAL NOT NULL DEFAULT 2.0,
+        price_in REAL NOT NULL DEFAULT 2.0,
+        price_out REAL NOT NULL DEFAULT 3.0,
         updated_at TEXT NOT NULL DEFAULT ''
     );""",
 ]
@@ -410,11 +413,12 @@ def _public_ai_config() -> dict:
         "llm_api_key_set": bool(llm_key),
         "llm_api_key_hint": _mask_key(llm_key),
         "llm_model": cfg.get("llm_model", "deepseek-chat"),
-        "llm_price_in": float(cfg.get("llm_price_in") or 1.0),
-        "llm_price_out": float(cfg.get("llm_price_out") or 2.0),
+        "llm_price_in": float(cfg.get("llm_price_in") or _LEDGER.DEFAULT_PRICE_IN_CNY),
+        "llm_price_out": float(cfg.get("llm_price_out") or _LEDGER.DEFAULT_PRICE_OUT_CNY),
         "daily_max_films": int(float(cfg.get("daily_max_films") or 20)),
         "daily_max_tokens": int(float(cfg.get("daily_max_tokens") or 200000)),
         "warm_mode": cfg.get("warm_mode", "on_demand"),
+        "backfill_offpeak_only": cfg.get("backfill_offpeak_only", "0") == "1",
         "paused": cfg.get("paused", "0") == "1",
         "pause_reason": cfg.get("pause_reason", ""),
         "llm_configured": bool(cfg.get("llm_base_url", "").strip() and llm_key),
@@ -448,6 +452,9 @@ def _init_extension(conn=None) -> None:
     seed_file = _seed_tags_path()
     try:
         def _run(c):
+            # 统一升级账本表结构并将遗留美元单价（0.14/0.28）一次性迁移为真实人民币参考价
+            _LEDGER.ensure_ledger_schema(c)
+            _LEDGER.migrate_legacy_usd_pricing(c)
             # 熔断 #6：容器重启后，把残留的 running 批任务标记为 interrupted，永不自动恢复烧钱
             c.execute(
                 "INSERT OR IGNORE INTO chapters_backfill_state(id, status, updated_at) VALUES(1, 'idle', ?)",
@@ -736,7 +743,20 @@ def _find_cached_subtitle(mid: int, fids: list[int]) -> str:
 
 
 def _auto_fetch_online_subtitle(mid: int) -> str:
-    """当本地与缓存均无字幕时，自动复用本机 subtitles 扩展的在线源抓取高置信度中文字幕并入缓存。"""
+    """当按需打开单片且本地与缓存均无字幕时，直接复用 subtitles._auto_core（含综合打分、外语自动 LLM 中译与正式写库）。"""
+    try:
+        import sys as _sys
+        for _m in list(_sys.modules.values()):
+            fn = getattr(_m, "_auto_core", None)
+            if callable(fn) and hasattr(_m, "STORE") and hasattr(_m, "_persist_online"):
+                res = fn(int(mid), 3, 60, "", False)
+                if isinstance(res, dict) and res.get("ok") and res.get("chosen"):
+                    p = _find_subtitle_path(mid)
+                    if p:
+                        return _read_text_auto(p)
+                return ""
+    except Exception as exc:
+        A.log(f"WARN plot_chapters 调用 subtitles._auto_core(mid={mid})失败，回落 HTTP: {exc}")
     port = os.environ.get("PORT", "8770")
     base = f"http://127.0.0.1:{port}"
     tok = ""
@@ -984,8 +1004,9 @@ def _get_cues_for_item_uncached(mid: int) -> tuple[list[dict], bool]:
 def _today_usage() -> tuple[int, int, float]:
     try:
         with A.user_db() as conn:
+            _LEDGER.ensure_ledger_schema(conn)
             r = conn.execute(
-                "SELECT COUNT(CASE WHEN status='ok' THEN 1 END) AS films, "
+                "SELECT COUNT(DISTINCT CASE WHEN status='ok' AND feature='chapters' AND metadata_id > 0 THEN metadata_id END) AS films, "
                 "COALESCE(SUM(tok_in + tok_out), 0) AS toks, "
                 "COALESCE(SUM(cost), 0.0) AS cost "
                 "FROM llm_usage_log WHERE date(created_at, 'localtime') = date('now', 'localtime')"
@@ -996,33 +1017,144 @@ def _today_usage() -> tuple[int, int, float]:
 
 
 def _log_usage(mid: int, provider: str, model: str, tok_in: int, tok_out: int,
-               status: str, error: str = "") -> float:
-    cfg = get_ai_settings()
-    pin = float(cfg.get("llm_price_in") or 0.14)
-    pout = float(cfg.get("llm_price_out") or 0.28)
-    cost = round((tok_in / 1_000_000.0) * pin + (tok_out / 1_000_000.0) * pout, 6)
-    try:
-        with A.user_db() as conn:
-            conn.execute(
-                "INSERT INTO llm_usage_log(metadata_id, provider, model, tok_in, tok_out, cost, status, error, created_at) "
-                "VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                (int(mid), provider[:40], model[:64], int(tok_in), int(tok_out), cost, status[:24], error[:240], A.now_iso()),
-            )
-            conn.commit()
-    except Exception:
-        pass
-    return cost
+               status: str, error: str = "", tok_cached: int = 0,
+               feature: str = "chapters", note: str = "") -> float:
+    return _LEDGER.record_llm_usage(
+        A.user_db,
+        metadata_id=mid,
+        provider=provider,
+        model=model,
+        tok_in=tok_in,
+        tok_out=tok_out,
+        tok_cached=tok_cached,
+        status=status,
+        feature=feature,
+        note=note,
+        error=error,
+        now_iso=A.now_iso(),
+    )
 
 
 def _active_vocab() -> list[str]:
+    """按固定 id 升序输出受控词库，确保跨片 system_prompt 字节完全稳定，最大化 KV Cache 命中率。"""
     try:
         with A.user_db() as conn:
             rows = conn.execute(
-                "SELECT name FROM plot_tags WHERE status IN ('seed', 'promoted') ORDER BY count DESC, id ASC LIMIT 90"
+                "SELECT name FROM plot_tags WHERE status IN ('seed', 'promoted') "
+                "ORDER BY CASE status WHEN 'seed' THEN 0 ELSE 1 END, id ASC LIMIT 80"
             ).fetchall()
             return [str(r["name"]) for r in rows]
     except Exception:
         return []
+
+
+_RE_FILLER_STRIP = re.compile(r"[\s\.,!?。，、！？…·—\-～~♥♡♪♫「」『』()（）\[\]【】\"'・:：;；]+")
+# 极保守纯拟声/喘息白名单：仅限纯象声叹词音节（严格排除任何含实义词/否定词/人称/动作词，确保零吞对话）
+_RE_ZH_PURE_MOAN = re.compile(r"^[啊嗯哦噢哈呜唔咿呀嘶呼哼呃哇哎哟呵嘿唉嗷]+$")
+_RE_JA_PURE_MOAN = re.compile(r"^[あぁんっおぉうぅはふひぃえぇーアァンッオォウゥハフヒィエェー]+$")
+_RE_EN_PURE_MOAN = re.compile(r"^(?:ah+|oh+|mm+|hm+|uh+|ha+|ng+h*|oo+h*)+$", re.I)
+
+
+def _is_pure_filler_cue(text: str) -> bool:
+    """判定单条字幕是否为纯粹的拟声/喘息行（零对话语义）。有任何实义词即返回 False。"""
+    norm = _RE_FILLER_STRIP.sub("", str(text or ""))
+    if not norm:
+        return True
+    if len(norm) > 14:
+        return False
+    return bool(
+        _RE_ZH_PURE_MOAN.match(norm)
+        or _RE_JA_PURE_MOAN.match(norm)
+        or _RE_EN_PURE_MOAN.match(norm)
+    )
+
+
+def _build_compressed_transcript(cues: list[dict]) -> tuple[str, int]:
+    """构造带行号字幕文本：在 >=60s 静默处插入转场标记，并对【严格连续】的纯拟声喘息段或完全重复短句做保守折叠。
+    - 只要中间出现任意一句有语义的对白，立即中断折叠并原样保留该句及精确行号，绝不吞掉零星对话；
+    - 保留所有原始 1-based 行号体系，供章节 start_line/end_line/quote_line 精确映射。
+    返回 (transcript_text, folded_cue_count)。
+    """
+    lines: list[str] = []
+    folded = 0
+    n = len(cues)
+    idx = 0
+    prev_e = 0
+
+    def _maybe_gap(cur_s: int) -> None:
+        if prev_e > 0 and (cur_s - prev_e) >= 60000:
+            gap_s = int(round((cur_s - prev_e) / 1000.0))
+            gap_txt = f"{gap_s // 60}分{gap_s % 60}秒" if gap_s >= 60 else f"{gap_s}秒"
+            lines.append(f"[--- 转场/静默约 {gap_txt} ---]")
+
+    while idx < n:
+        c = cues[idx]
+        cur_s = int(c["s"])
+        _maybe_gap(cur_s)
+
+        # 1) 严格连续纯拟声/喘息段（>=3 行且中间无 >=60s 大跨度转场）
+        if _is_pure_filler_cue(c["t"]):
+            j = idx + 1
+            while j < n:
+                if (int(cues[j]["s"]) - int(cues[j - 1]["e"])) >= 60000:
+                    break
+                if not _is_pure_filler_cue(cues[j]["t"]):
+                    break
+                j += 1
+            run_len = j - idx
+            if run_len >= 3:
+                span_s = max(0, int(round((int(cues[j - 1]["e"]) - cur_s) / 1000.0)))
+                dur_part = f"，约{span_s}秒" if span_s >= 15 else ""
+                lines.append(f"#{c['i']}-#{cues[j - 1]['i']} [喘息/拟声 {run_len}行{dur_part}]")
+                folded += run_len - 1
+                prev_e = int(cues[j - 1]["e"])
+                idx = j
+                continue
+
+        # 2) 严格连续完全相同的短句复读（>=4 行，如字幕复读噪点）：首行原样输出，后续折叠，绝不丢失原文
+        norm_t = _RE_FILLER_STRIP.sub("", str(c["t"] or ""))
+        if 0 < len(norm_t) <= 8:
+            j = idx + 1
+            while j < n:
+                if (int(cues[j]["s"]) - int(cues[j - 1]["e"])) >= 60000:
+                    break
+                if _RE_FILLER_STRIP.sub("", str(cues[j]["t"] or "")) != norm_t:
+                    break
+                j += 1
+            run_len = j - idx
+            if run_len >= 4:
+                lines.append(f"#{c['i']} {c['t']}")
+                lines.append(f"#{cues[idx + 1]['i']}-#{cues[j - 1]['i']} [重复同上 {run_len - 1}行]")
+                folded += run_len - 2
+                prev_e = int(cues[j - 1]["e"])
+                idx = j
+                continue
+
+        lines.append(f"#{c['i']} {c['t']}")
+        prev_e = int(c["e"])
+        idx += 1
+
+    return "\n".join(lines), folded
+
+
+def _backfill_offpeak_blocked() -> tuple[bool, str]:
+    """检查当前是否因「后台回填仅闲时（5折）执行」策略而应挂起。
+    仅当用户开启 backfill_offpeak_only=1 且当前模型支持官方闲时折扣且处于高峰期时返回 True。
+    """
+    cfg = get_ai_settings()
+    if cfg.get("backfill_offpeak_only", "0") != "1":
+        return False, ""
+    try:
+        with A.user_db() as conn:
+            p_ctx = _LEDGER.load_pricing_context(conn)
+    except Exception:
+        return False, ""
+    if not p_ctx.get("supports_offpeak") or p_ctx.get("is_offpeak_now"):
+        return False, ""
+    from datetime import datetime, timezone, timedelta
+    bj_now = datetime.now(timezone.utc) + timedelta(hours=8)
+    next_slot = "12:00" if bj_now.hour < 12 else "18:00"
+    return True, f"当前高峰期已挂起，将于 {next_slot} 闲时（5折）自动恢复"
 
 
 def _light_sanitize(text: str) -> str:
@@ -1038,7 +1170,8 @@ def _light_sanitize(text: str) -> str:
 
 
 def _call_llm_json(cfg: dict[str, str], system_prompt: str, user_prompt: str,
-                   mid: int, max_tokens: int = 4096) -> tuple[dict | None, int, int, str]:
+                   mid: int, max_tokens: int = 4096, feature: str = "chapters",
+                   note: str = "") -> tuple[dict | None, int, int, str]:
     global _CONSEC_ERRORS
     base = cfg.get("llm_base_url", "").strip().rstrip("/")
     key = cfg.get("llm_api_key", "").strip()
@@ -1092,7 +1225,7 @@ def _call_llm_json(cfg: dict[str, str], system_prompt: str, user_prompt: str,
     if code in (401, 402, 403):
         set_ai_setting("paused", "1")
         set_ai_setting("pause_reason", f"API 鉴权/余额错误 (HTTP {code})，已自动暂停")
-        _log_usage(mid, base[:32], model, 0, 0, "auth_error", f"HTTP {code}: {body[:120]}")
+        _log_usage(mid, base[:32], model, 0, 0, "auth_error", f"HTTP {code}: {body[:120]}", feature=feature, note=note)
         return None, 0, 0, f"HTTP {code} 鉴权或余额异常，已自动熔断暂停"
 
     # content_filter 轻度脱敏重试一次
@@ -1101,7 +1234,7 @@ def _call_llm_json(cfg: dict[str, str], system_prompt: str, user_prompt: str,
 
     if code != 200:
         _CONSEC_ERRORS += 1
-        _log_usage(mid, base[:32], model, 0, 0, "http_error", f"HTTP {code}: {body[:120]}")
+        _log_usage(mid, base[:32], model, 0, 0, "http_error", f"HTTP {code}: {body[:120]}", feature=feature, note=note)
         if _CONSEC_ERRORS >= 3:
             set_ai_setting("paused", "1")
             set_ai_setting("pause_reason", f"连续 {_CONSEC_ERRORS} 次调用失败（HTTP {code}），已触发熔断")
@@ -1109,11 +1242,9 @@ def _call_llm_json(cfg: dict[str, str], system_prompt: str, user_prompt: str,
 
     try:
         data = json.loads(body)
-        usage = data.get("usage") or {}
-        tok_in = int(usage.get("prompt_tokens") or 0)
-        tok_out = int(usage.get("completion_tokens") or 0)
         choices = data.get("choices") or []
         content = str(((choices[0].get("message") or {}).get("content")) or "").strip()
+        tok_in, tok_out, tok_cached = _LEDGER.extract_usage_tokens(data, system_prompt + user_prompt, content)
         if not content:
             raise ValueError("empty content")
         # 剥离可能残留的 ```json ... ```
@@ -1124,11 +1255,11 @@ def _call_llm_json(cfg: dict[str, str], system_prompt: str, user_prompt: str,
         if not isinstance(parsed, dict):
             raise ValueError("JSON root must be object")
         _CONSEC_ERRORS = 0
-        _log_usage(mid, base[:32], model, tok_in, tok_out, "ok", "")
+        _log_usage(mid, base[:32], model, tok_in, tok_out, "ok", "", tok_cached=tok_cached, feature=feature, note=note)
         return parsed, tok_in, tok_out, ""
     except Exception as exc:
         _CONSEC_ERRORS += 1
-        _log_usage(mid, base[:32], model, 0, 0, "parse_error", str(exc)[:160])
+        _log_usage(mid, base[:32], model, 0, 0, "parse_error", str(exc)[:160], feature=feature, note=note)
         if _CONSEC_ERRORS >= 3:
             set_ai_setting("paused", "1")
             set_ai_setting("pause_reason", f"连续 {_CONSEC_ERRORS} 次返回解析异常，已触发熔断")
@@ -1328,18 +1459,8 @@ def analyze_item(mid: int, force: bool = False) -> dict:
             if int(prev["fail_count"] or 0) >= 2:
                 return {"ok": False, "status": "failed", "error": "该影片已连续失败 2 次，自动跳过（可手动强制重试）"}
 
-    # 构造压缩行号制台词，并在 >=60s 静默/转场处自动注入场景分界提示，帮纯文本 LLM 精准切分单一场景不串戏
-    lines: list[str] = []
-    prev_e = 0
-    for c in cues:
-        cur_s = int(c["s"])
-        if prev_e > 0 and (cur_s - prev_e) >= 60000:
-            gap_s = int(round((cur_s - prev_e) / 1000.0))
-            gap_txt = f"{gap_s // 60}分{gap_s % 60}秒" if gap_s >= 60 else f"{gap_s}秒"
-            lines.append(f"[--- 转场/静默约 {gap_txt} ---]")
-        lines.append(f"#{c['i']} {c['t']}")
-        prev_e = int(c["e"])
-    transcript = "\n".join(lines)
+    # 构造压缩行号制台词：保留全部有语义对话，仅保守折叠连续纯拟声喘息段/复读短句，并在 >=60s 静默处插入转场提示
+    transcript, folded_cues = _build_compressed_transcript(cues)
     est_tokens = int(len(transcript) * 0.72)
     # 熔断 #5：超长拦截 > 45,000 tokens（兼容 2.5-3 小时完整长剧情片，不再误伤）
     if est_tokens > 45000:
@@ -1379,24 +1500,26 @@ def analyze_item(mid: int, force: bool = False) -> dict:
     else:
         chapter_guide = "约 12-20 个（充分呈现完整起承转合与多场过渡，最多不超过 22 个）"
 
+    # 严格静态化 sys_prompt（不含任何单部影片变量），确保跨片 100% 命中 DeepSeek 前缀 KV Cache
     sys_prompt = (
         "你是资深电影剪辑师与剧情编导。请结合「影片标题、官方简介」与「带行号(#1,#2...)的完整字幕台词」，输出严格合法的 JSON 对象（不要任何多余解释）。\n"
         "核心叙事准则（极重要）：\n"
         "- 务必完全忽略任何残留的片头免责声明、版权警告、未成年提示、字幕组署名、网址或广告水印，绝不要把这类无关内容拆成章节！\n"
         "- 人物称谓、关系设定与故事走向必须与影片标题和官方简介保持一致，不要凭空臆造与简介矛盾的设定。\n"
         "- **不要机械固定段数 & 一章一场景**：优先在 `[--- 转场/静默 ---]` 标记处自然切分场景边界，按真实的「时间推移 / 地点切换 / 关系转折 / 情绪递进」自然分幕；避免把两个不同地点硬塞在同一章，也避免把同一连续对话硬拆成碎章。\n"
-        f"- **必须完整覆盖至片尾结局**：从正片第一句有效剧情对白一路顺畅推进到影片末尾（最后一章的 end_line 须覆盖至接近最后一行 #{len(cues)}），绝不能在中途戛然而止！相邻章节须首尾衔接，不要留下大段未交代的剧情空白。\n"
+        "- 注：字幕中的 `#A-#B [喘息/拟声 N行]` 表示连续纯拟声喘息段（中间所有实义对话已原样保留），其起止行号正常计入对应章节范围及 `nsfw` 亲密高潮判定。\n"
+        "- **必须完整覆盖至片尾结局**：从正片第一句有效剧情对白一路顺畅推进到影片末尾（最后一章的 end_line 须覆盖至接近字幕最后一行），绝不能在中途戛然而止！相邻章节须首尾衔接，不要留下大段未交代的剧情空白。\n"
         "JSON 字段要求：\n"
         "1. summary: 两三句话精炼概括影片核心人物关系、关键转折与故事收束（克制、电影感、中文，60-110字）。\n"
         "2. plot_tags: 按本片实际包含的剧情桥段自然挑选（不凑数、不机械截断：剧情单一可只选 1-2 个，多线或情节丰富可选 5-10 个）。\n"
         "3. candidate_tags: 若词库不足，可按需提议最多 4 个新的2-6字高区分度中文成人剧情桥段词（贴合中文老司机常用表述，如相部屋共处、肉体偿债、战败恶堕、温泉调教、当面NTR、醉后失控、职场潜规则、秘密要挟等；否则空数组）。\n"
-        f"4. chapters: 按时间升序、首尾衔接、不重叠的自然分幕数组（参考规模：{chapter_guide}），每项包含：\n"
+        "4. chapters: 按时间升序、首尾衔接、不重叠的自然分幕数组（参考规模见下方影片信息），每项包含：\n"
         "   - start_line (int): 起始台词行号（第一章从正片第一句有效剧情对白开始，后续章紧接前章之后）\n"
         "   - end_line (int): 结束台词行号（最后一章须覆盖至影片结尾对白）\n"
         "   - kind (str): 'plot'（剧情推进/人物冲突/对话铺垫/结局收束）或 'nsfw'（大段亲密互动/高潮片段）\n"
         "   - title (str): 4-10字精炼章节短标题（中文，无标点）\n"
         "   - detail (str): 30-70字完整说明本幕地点、事件起因、人物反应与情绪推进（承上启下，不跳脱）\n"
-        "   - quote_line (int): 本章内最具戏剧张力或代表性的一句台词行号\n"
+        "   - quote_line (int): 本章内最具戏剧张力或代表性的一句真实台词行号（优先选实义对白，不要选纯喘息行）\n"
         "   - spoiler (bool): 若属于核心结局反转或终章剧透点则为 true，否则 false。\n"
         f"可选受控桥段词库：[{vocab_str}]"
     )
@@ -1410,7 +1533,8 @@ def analyze_item(mid: int, force: bool = False) -> dict:
         meta_block.append(f"影片标签：{tags_txt}")
     if plot_txt:
         meta_block.append(f"影片简介：{plot_txt}")
-    meta_block.append(f"字幕跨度：约 {dur_min} 分钟，有效台词共 {len(cues)} 行（#1 ~ #{len(cues)}）")
+    meta_block.append(f"字幕跨度：约 {dur_min} 分钟，有效台词共 {len(cues)} 行（#1 ~ #{len(cues)}，最后一章 end_line 须覆盖至接近 #{len(cues)}）")
+    meta_block.append(f"参考章节规模：{chapter_guide}")
     user_prompt = "\n".join(meta_block) + f"\n--- 字幕台词 ---\n{transcript}"
 
     _bf_stage(mid, f"正在调用 LLM 拆解剧情章节（{len(cues)} 行台词）…")
@@ -1597,6 +1721,7 @@ def _run_backfill(limit: int, explicit_mids: list[int] | None = None) -> None:
     mids = explicit_mids if explicit_mids is not None else _pending_mids_for_backfill(limit)
     done = skipped = failed = 0
     quota_hit = False
+    offpeak_wait_note = ""
     num_map: dict[int, str] = {}
     if mids:
         try:
@@ -1615,6 +1740,11 @@ def _run_backfill(limit: int, explicit_mids: list[int] | None = None) -> None:
     try:
         for mid in mids:
             if _BACKFILL_STOP.is_set() or get_ai_settings().get("paused", "0") == "1":
+                break
+            op_blk, op_note = _backfill_offpeak_blocked()
+            if op_blk:
+                offpeak_wait_note = op_note
+                _BACKFILL_LIVE["current_stage"] = op_note
                 break
             cur_num = num_map.get(mid, f"#{mid}")
             _BACKFILL_LIVE.update({
@@ -1656,11 +1786,13 @@ def _run_backfill(limit: int, explicit_mids: list[int] | None = None) -> None:
                 conn.commit()
         if quota_hit:
             final_st = "quota_exceeded"
+        elif offpeak_wait_note:
+            final_st = "waiting_offpeak"
         elif _BACKFILL_STOP.is_set() or get_ai_settings().get("paused", "0") == "1":
             final_st = "paused"
         else:
             final_st = "done"
-        _BACKFILL_LIVE.update({"current_mid": 0, "current_number": "", "current_stage": ""})
+        _BACKFILL_LIVE.update({"current_mid": 0, "current_number": "", "current_stage": offpeak_wait_note})
         with A.user_db() as conn:
             conn.execute(
                 "UPDATE chapters_backfill_state SET status=?, done=?, skipped=?, failed=?, updated_at=? WHERE id=1",
@@ -1733,20 +1865,24 @@ def _auto_warm_scheduler_loop() -> None:
                 cfg = _public_ai_config()
                 mode = str(cfg.get("warm_mode") or "on_demand")
                 if cfg["llm_configured"] and not cfg["paused"] and mode in ("backfill", "new_only"):
-                    day_films, day_tokens, _ = _today_usage()
-                    rem_films = int(cfg["daily_max_films"]) - day_films
-                    if rem_films > 0 and day_tokens < int(cfg["daily_max_tokens"]):
-                        if mode == "backfill":
-                            batch_n = max(1, min(10, rem_films))
-                            mids = _pending_mids_for_backfill(batch_n)
-                            if mids:
-                                A.log(f"INFO plot_chapters 自动分批回填启动: {len(mids)} 部")
-                                _start_backfill_async(len(mids), explicit_mids=mids)
-                        elif mode == "new_only":
-                            mids = _recent_new_mids(min(6, rem_films))
-                            if mids:
-                                A.log(f"INFO plot_chapters 自动新片拆解启动: {len(mids)} 部")
-                                _start_backfill_async(len(mids), explicit_mids=mids)
+                    op_blk, op_note = _backfill_offpeak_blocked()
+                    if op_blk:
+                        _BACKFILL_LIVE["current_stage"] = op_note
+                    else:
+                        day_films, day_tokens, _ = _today_usage()
+                        rem_films = int(cfg["daily_max_films"]) - day_films
+                        if rem_films > 0 and day_tokens < int(cfg["daily_max_tokens"]):
+                            if mode == "backfill":
+                                batch_n = max(1, min(10, rem_films))
+                                mids = _pending_mids_for_backfill(batch_n)
+                                if mids:
+                                    A.log(f"INFO plot_chapters 自动分批回填启动: {len(mids)} 部")
+                                    _start_backfill_async(len(mids), explicit_mids=mids)
+                            elif mode == "new_only":
+                                mids = _recent_new_mids(min(6, rem_films))
+                                if mids:
+                                    A.log(f"INFO plot_chapters 自动新片拆解启动: {len(mids)} 部")
+                                    _start_backfill_async(len(mids), explicit_mids=mids)
         except Exception as exc:
             A.log(f"WARN plot_chapters 自动预热调度异常: {exc}")
         _WARM_WAKE.wait(timeout=90.0)
@@ -2557,6 +2693,8 @@ def route_ai_test(handler, query, *_):
             if choices and isinstance(choices[0], dict):
                 msg = choices[0].get("message") or {}
                 reply = str(msg.get("content") or msg.get("reasoning_content") or "").strip()[:60]
+            t_in, t_out, t_cached = _LEDGER.extract_usage_tokens(data, "Reply OK", reply)
+            _log_usage(0, base[:32], model, t_in, t_out, "ok", "", tok_cached=t_cached, feature="ai_test", note="接口连通测试")
             return handler._json({
                 "ok": True, "latency_ms": ms, "reply": reply or "OK",
                 "model": model, "models": models, "error": "",
@@ -2611,6 +2749,11 @@ def route_ai_config_put(handler, query, *_):
                 set_ai_setting(secret_k, "")
             elif val and "..." not in val and val != "****":
                 set_ai_setting(secret_k, val)
+    if "backfill_offpeak_only" in body:
+        v_op = "1" if (body["backfill_offpeak_only"] is True or str(body["backfill_offpeak_only"]).strip() in ("1", "true", "True")) else "0"
+        set_ai_setting("backfill_offpeak_only", v_op)
+        if v_op == "0":
+            _WARM_WAKE.set()
     if "paused" in body:
         p = "1" if bool(body["paused"]) else "0"
         set_ai_setting("paused", p)
@@ -2632,10 +2775,10 @@ def route_ai_config_put(handler, query, *_):
         except (TypeError, ValueError):
             pid_in = 0
         try:
-            pin = float(cfg_now.get("llm_price_in") or 1.0)
-            pout = float(cfg_now.get("llm_price_out") or 2.0)
+            pin = float(cfg_now.get("llm_price_in") or _LEDGER.DEFAULT_PRICE_IN_CNY)
+            pout = float(cfg_now.get("llm_price_out") or _LEDGER.DEFAULT_PRICE_OUT_CNY)
         except ValueError:
-            pin, pout = 1.0, 2.0
+            pin, pout = _LEDGER.DEFAULT_PRICE_IN_CNY, _LEDGER.DEFAULT_PRICE_OUT_CNY
         _upsert_llm_profile(
             base_url=cfg_now.get("llm_base_url", ""),
             api_key=cfg_now.get("llm_api_key", ""),
@@ -2646,11 +2789,20 @@ def route_ai_config_put(handler, query, *_):
             profile_id=pid_in,
             save_as_new=bool(body.get("save_as_new")),
         )
-    # 切换预热模式为「分批回填」或「仅新入库」并保存时，立刻唤醒后台调度线程生效！
+    # 切换预热模式为「分批回填」或「仅新入库」并保存时，立刻唤醒剧情预热与独立全库字幕自动入库守护！
     if str(body.get("warm_mode") or "").strip() in ("backfill", "new_only"):
         global _AUTO_WARM_SUPPRESS_UNTIL
         _AUTO_WARM_SUPPRESS_UNTIL = 0.0
         _WARM_WAKE.set()
+        try:
+            import sys as _sys
+            for _m in list(_sys.modules.values()):
+                wfn = getattr(_m, "wake_subtitle_auto_warm", None)
+                if callable(wfn):
+                    wfn()
+                    break
+        except Exception:
+            pass
     return handler._json({"ok": True, "config": _public_ai_config()})
 
 
@@ -2671,8 +2823,8 @@ def route_ai_profile_activate(handler, query, pid_s):
     set_ai_setting("llm_base_url", str(row["base_url"] or "").strip())
     set_ai_setting("llm_api_key", str(row["api_key"] or "").strip())
     set_ai_setting("llm_model", str(row["model"] or "deepseek-chat").strip())
-    set_ai_setting("llm_price_in", f"{float(row['price_in'] or 1.0):.2f}")
-    set_ai_setting("llm_price_out", f"{float(row['price_out'] or 2.0):.2f}")
+    set_ai_setting("llm_price_in", f"{float(row['price_in'] or _LEDGER.DEFAULT_PRICE_IN_CNY):.2f}")
+    set_ai_setting("llm_price_out", f"{float(row['price_out'] or _LEDGER.DEFAULT_PRICE_OUT_CNY):.2f}")
     set_ai_setting("active_llm_profile_id", str(pid))
     return handler._json({"ok": True, "config": _public_ai_config()})
 
@@ -2689,24 +2841,98 @@ def route_ai_profile_delete(handler, query, pid_s):
     return handler._json({"ok": True, "active_profile_id": active_pid, "profiles": profiles})
 
 
+def route_ai_price_hint(handler, query, *_):
+    """GET /api/user/ai/price-hint?model=...&base_url=... — 返回模型的真实人民币参考单价。"""
+    model = ((query.get("model") or [""])[0] or "").strip()
+    base_url = ((query.get("base_url") or [""])[0] or "").strip()
+    pin, pout, note = _LEDGER.suggest_model_pricing(model, base_url)
+    return handler._json({
+        "ok": True,
+        "model": model,
+        "price_in": round(pin, 2),
+        "price_out": round(pout, 2),
+        "note": note,
+        "currency": "CNY",
+    })
+
+
+def route_llm_recalculate_cost(handler, query, *_):
+    """POST /api/user/llm/recalculate-cost — 按当前人民币单价重算全账本费用。"""
+    updated, total_cost = _LEDGER.recalculate_ledger_costs(A.user_db)
+    return handler._json({
+        "ok": True,
+        "updated_rows": updated,
+        "total_cost": total_cost,
+        "currency": "CNY",
+    })
+
+
 def route_llm_usage(handler, query, *_):
     cfg = _public_ai_config()
-    day_films, day_toks, day_cost = _today_usage()
     with A.user_db() as conn:
-        m30 = conn.execute(
-            "SELECT COUNT(CASE WHEN status='ok' THEN 1 END) AS films, "
-            "COALESCE(SUM(tok_in + tok_out), 0) AS toks, "
-            "COALESCE(SUM(cost), 0.0) AS cost "
-            "FROM llm_usage_log WHERE created_at >= datetime('now', '-30 days')"
-        ).fetchone()
+        _LEDGER.ensure_ledger_schema(conn)
+        _LEDGER.migrate_legacy_usd_pricing(conn)
+        p_ctx = _LEDGER.load_pricing_context(conn)
+
+        def _agg(where_sql: str) -> dict:
+            r = conn.execute(
+                "SELECT COUNT(DISTINCT CASE WHEN status='ok' AND feature='chapters' AND metadata_id > 0 THEN metadata_id END) AS films, "
+                "COUNT(*) AS calls, "
+                "COALESCE(SUM(tok_in), 0) AS tok_in, "
+                "COALESCE(SUM(tok_in + tok_out), 0) AS toks, "
+                "COALESCE(SUM(tok_cached), 0) AS tok_cached, "
+                "COALESCE(SUM(cost), 0.0) AS cost "
+                f"FROM llm_usage_log {where_sql}"
+            ).fetchone()
+            return {
+                "films": int(r["films"] or 0),
+                "calls": int(r["calls"] or 0),
+                "tok_in": int(r["tok_in"] or 0),
+                "tokens": int(r["toks"] or 0),
+                "tok_cached": int(r["tok_cached"] or 0),
+                "cost": round(float(r["cost"] or 0.0), 4),
+            }
+
+        def _by_feature(where_sql: str) -> list[dict]:
+            rows = conn.execute(
+                "SELECT COALESCE(NULLIF(feature, ''), 'chapters') AS feat, "
+                "COUNT(*) AS calls, "
+                "COALESCE(SUM(tok_in + tok_out), 0) AS toks, "
+                "COALESCE(SUM(cost), 0.0) AS cost "
+                f"FROM llm_usage_log {where_sql} GROUP BY feat"
+            ).fetchall()
+            grouped: dict[str, dict] = {}
+            tot_c = 0.0
+            for r in rows:
+                gkey, glbl = _LEDGER.feature_display_group(str(r["feat"] or "chapters"))
+                b = grouped.setdefault(gkey, {"key": gkey, "label": glbl, "calls": 0, "tokens": 0, "cost": 0.0})
+                b["calls"] += int(r["calls"] or 0)
+                b["tokens"] += int(r["toks"] or 0)
+                c = float(r["cost"] or 0.0)
+                b["cost"] += c
+                tot_c += c
+            out = sorted(grouped.values(), key=lambda x: (-x["cost"], -x["tokens"]))
+            for it in out:
+                it["share"] = round(it["cost"] / tot_c, 4) if tot_c > 0 else 0.0
+                it["cost"] = round(it["cost"], 4)
+            return out
+
+        today_b = _agg("WHERE date(created_at, 'localtime') = date('now', 'localtime')")
+        m30_b = _agg("WHERE created_at >= datetime('now', '-30 days')")
+        all_b = _agg("")
+        by_feat_today = _by_feature("WHERE date(created_at, 'localtime') = date('now', 'localtime')")
+        by_feat_30d = _by_feature("WHERE created_at >= datetime('now', '-30 days')")
+
         recent = [dict(r) for r in conn.execute(
-            "SELECT id, metadata_id, model, tok_in, tok_out, cost, status, error, created_at "
-            "FROM llm_usage_log ORDER BY id DESC LIMIT 30"
+            "SELECT id, metadata_id, model, tok_in, tok_out, tok_cached, cost, status, feature, note, error, created_at "
+            "FROM llm_usage_log ORDER BY id DESC LIMIT 40"
         ).fetchall()]
         bf = conn.execute("SELECT * FROM chapters_backfill_state WHERE id = 1").fetchone()
         analyzed = int(conn.execute("SELECT COUNT(*) FROM media_plot_meta WHERE status='done'").fetchone()[0] or 0)
-    # 联查 amane.db 补全调用日志里的番号与标题
+
+    # 联查 amane.db 补全调用日志里的番号与标题，同时补中文功能名
     rmids = list(dict.fromkeys(int(r["metadata_id"]) for r in recent if int(r.get("metadata_id") or 0) > 0))
+    m_map: dict[int, tuple[str, str]] = {}
     if rmids:
         try:
             ph = ",".join("?" for _ in rmids)
@@ -2715,20 +2941,35 @@ def route_llm_usage(handler, query, *_):
                     int(m["id"]): (str(m["number"] or ""), str(m["title"] or ""))
                     for m in conn.execute(f"SELECT id, number, title FROM metadata WHERE id IN ({ph})", rmids).fetchall()
                 }
-            for r in recent:
-                num, ttl = m_map.get(int(r.get("metadata_id") or 0), ("", ""))
-                r["number"] = num
-                r["title"] = ttl
         except Exception:
             pass
+    for r in recent:
+        num, ttl = m_map.get(int(r.get("metadata_id") or 0), ("", ""))
+        r["number"] = num
+        r["title"] = ttl
+        fkey, flbl = _LEDGER.feature_display_group(str(r.get("feature") or "chapters"))
+        r["feature_key"] = fkey
+        r["feature_label"] = flbl
+
     return handler._json({
         "ok": True,
-        "today": {"films": day_films, "tokens": day_toks, "cost": round(day_cost, 4)},
-        "month30": {
-            "films": int(m30["films"] or 0),
-            "tokens": int(m30["toks"] or 0),
-            "cost": round(float(m30["cost"] or 0.0), 4),
+        "currency": "CNY",
+        "pricing": {
+            "price_in": p_ctx["price_in"],
+            "price_out": p_ctx["price_out"],
+            "eff_price_in": p_ctx["eff_price_in"],
+            "eff_price_out": p_ctx["eff_price_out"],
+            "model": p_ctx["model"],
+            "note": p_ctx["note"],
+            "cache_discount": p_ctx["cache_ratio"],
+            "supports_offpeak": p_ctx["supports_offpeak"],
+            "is_offpeak_now": p_ctx["is_offpeak_now"],
         },
+        "today": today_b,
+        "month30": m30_b,
+        "all_time": all_b,
+        "by_feature_today": by_feat_today,
+        "by_feature_30d": by_feat_30d,
         "limits": {
             "daily_max_films": cfg["daily_max_films"],
             "daily_max_tokens": cfg["daily_max_tokens"],
@@ -2739,6 +2980,8 @@ def route_llm_usage(handler, query, *_):
         "backfill": {
             **(dict(bf) if bf else {"status": "idle", "total": 0, "done": 0, "skipped": 0, "failed": 0}),
             "running": bool(_BACKFILL_RUNNING),
+            "waiting_offpeak": _backfill_offpeak_blocked()[0],
+            "wait_note": _backfill_offpeak_blocked()[1],
             "current_mid": int(_BACKFILL_LIVE.get("current_mid") or 0),
             "current_number": str(_BACKFILL_LIVE.get("current_number") or ""),
             "current_stage": str(_BACKFILL_LIVE.get("current_stage") or ""),
@@ -2878,9 +3121,17 @@ def route_backfill_estimate(handler, query, *_):
     mids = _pending_mids_for_backfill(limit)
     est_in = len(mids) * 6500
     est_out = len(mids) * 900
-    pin = float(cfg.get("llm_price_in") or 1.0)
-    pout = float(cfg.get("llm_price_out") or 2.0)
-    est_cost = round((est_in / 1_000_000.0) * pin + (est_out / 1_000_000.0) * pout, 4)
+    with A.user_db() as conn:
+        p_ctx = _LEDGER.load_pricing_context(conn)
+    offpeak_only = cfg.get("backfill_offpeak_only", "0") == "1"
+    if offpeak_only and p_ctx.get("supports_offpeak"):
+        pin = float(p_ctx["price_in"]) * _LEDGER.DEEPSEEK_OFFPEAK_DISCOUNT
+        pout = float(p_ctx["price_out"]) * _LEDGER.DEEPSEEK_OFFPEAK_DISCOUNT
+    else:
+        pin = float(p_ctx["eff_price_in"])
+        pout = float(p_ctx["eff_price_out"])
+    est_cached = len(mids) * 1300
+    est_cost = round(_LEDGER.compute_cost_cny(est_in, est_out, pin, pout, tok_cached=est_cached, cache_ratio=float(p_ctx["cache_ratio"])), 4)
     return handler._json({
         "ok": True,
         "candidate_films": len(mids),
@@ -2903,6 +3154,9 @@ def route_backfill_start(handler, query, *_):
         return handler._json({"ok": False, "error": "当前处于暂停状态，请先解除暂停"})
     if _BACKFILL_RUNNING:
         return handler._json({"ok": True, "status": "running", "message": "批量任务已在运行中"})
+    op_blk, op_note = _backfill_offpeak_blocked()
+    if op_blk:
+        return handler._json({"ok": False, "error": f"{op_note}；如需立即跑请先切回「全时执行」"})
     _AUTO_WARM_SUPPRESS_UNTIL = 0.0
     _start_backfill_async(limit)
     return handler._json({"ok": True, "status": "running", "limit": limit})
@@ -3415,7 +3669,7 @@ def _generate_ultimate_novel(
         "  ]\n"
         "}\n"
         "核心策划原则：\n"
-        f"- chapters 必须完整对应给定的全部 {n_ch} 个 idx，顺序一致；\n"
+        "- chapters 必须完整对应用户给出的全部章节 idx，顺序一致；\n"
         "- **有机章节视角流转（绝不机械轮换）**：\n"
         "  · 开篇与收尾常用 `third`（轻小说式电影感近距第三人称）稳住氛围与余韵；\n"
         "  · 当某章的情感重心压在女主的羞耻动摇/防线崩塌时用 `female`（女主第一人称「我」）；\n"
@@ -3424,7 +3678,7 @@ def _generate_ultimate_novel(
         "- **官能张力渐进**：`剧情推进`章选 atmosphere/tension/escalation，`亲密高潮`章选 escalation/climax，终章选 afterglow 并呼应开篇意象。"
     )
     usr_plan = f"{head_txt}\n\n--- 全书 {n_ch} 章原始事件 ---\n" + "\n".join(plan_briefs)
-    plan_res, _, _, _ = _call_llm_json(cfg, sys_plan, usr_plan, mid, max_tokens=1600)
+    plan_res, _, _, _ = _call_llm_json(cfg, sys_plan, usr_plan, mid, max_tokens=1600, feature="story", note="完整小说·架构")
 
     bible_chars = ""
     bible_motifs = ""
@@ -3521,8 +3775,31 @@ def _generate_ultimate_novel(
         c2 = (n_ch * 2 + 2) // 3
         chunks = [(0, c1), (c1, c2), (c2, n_ch)]
 
+    # 静态化完整小说写作 system_prompt，让同一部片的多个分段共享 sys_w + bible_block 前缀命中 KV Cache
+    sys_w_static = (
+        "你是资深中文小说家，正在执笔一部中短篇插画小说的指定章节段落。\n"
+        "请以真正的文学出版物水准写作，彻底告别机械分幕解说或模板拼贴！\n\n"
+        "【绝对铁律（违反即退稿）】\n"
+        "1. **严禁机械标签**：正文中绝对禁止出现 `【她】` `【他】` `女主：` `男主：` `旁白：` `【场景】` 等任何剧本/角色标签！\n"
+        "2. **严格遵守各章规定视角**：\n"
+        "   - `近距第三人称`：用轻小说电影感散文写光影、空间、微表情与自由间接心理流，称呼角色用统一名字/称谓或「她」「他」；\n"
+        "   - `女主第一人称「我」`：整章沉浸在女主的「我」中，细腻写出她的感官颤栗、羞耻拉扯、心理失防，称男主用固定称谓或「他」；\n"
+        "   - `男主第一人称「我」`：整章沉浸在男主的「我」中，写出他的贴身观察、步步试探、掌控欲与呼吸压迫，称女主用固定称谓或「她」；\n"
+        "3. **像真正的小说一样自然融合**：\n"
+        "   - 每章 360–560 字，自然分成 4–6 段（段落间用 \\n\\n 分隔），节奏有呼吸感，长短句错落；\n"
+        "   - 把影片实录对白自然融入动作与心理描写之中（使用「……」中文引号，像真正的小说对话），切忌生硬罗列；\n"
+        "   - 剧情章注重氛围、留白、身份禁忌与心理暗涌；`防线动摇`与`官能炽热`章（nsfw）则让情欲描写从前文积蓄的心理张力中自然爆发——大胆而细腻地写出体温炙烤、呼吸凌乱、衣料摩擦、肌肤触碰、声息失控与理智融化的沉浸官能质感，同时扣紧人物关系与贯穿意象，绝不写成廉价流水账；\n"
+        "   - 本段首章自然承接前章余韵；若包含全书终章，必须用余韵与开篇意象形成文学闭环。\n\n"
+        "严格输出 JSON：\n"
+        '{"pages": [{"idx": 1, "narration": "360-560字完整小说章节正文（4-6自然段，\\n\\n分段，零标签）", '
+        '"quote": "本章最具灵魂的1句点睛台词（8-26字，无外层引号）", "frame_lines": [12, 28, 45]}]}\n'
+        "必须完整输出下方「本次执笔章节详材」中列出的全部章节 idx（顺序一致），并从各章实录对白行号中按时间升序选 3 个错开的 frame_lines（无对白则空数组）。"
+    )
+
     def _write_novel_chunk(arg: tuple[int, tuple[int, int]]) -> dict | None:
-        _, (lo, hi) = arg
+        ci, (lo, hi) = arg
+        if ci > 0:
+            time.sleep(0.55)  # 轻微错峰让首段先写入 sys_w + bible_block KV Cache，后续分段直接享受 98% 缓存折扣
         seg_n = hi - lo
         seg_specs: list[str] = []
         for k in range(lo, hi):
@@ -3531,27 +3808,12 @@ def _generate_ultimate_novel(
                 f"▶ 第{k+1}章(idx={pk['idx']}) 规定章名=《{pk['title']}》 | 规定视角={pov_cn[pk['pov']]} | 规定基调={tone_cn[pk['tone']]}\n"
                 f"  {write_briefs[k]}"
             )
-        sys_w = (
-            f"你是资深中文小说家，正在执笔中短篇插画小说《{story_title}》的第 {lo+1}–{hi} 章（全书共 {n_ch} 章）。\n"
-            "请以真正的文学出版物水准写作，彻底告别机械分幕解说或模板拼贴！\n\n"
-            "【绝对铁律（违反即退稿）】\n"
-            "1. **严禁机械标签**：正文中绝对禁止出现 `【她】` `【他】` `女主：` `男主：` `旁白：` `【场景】` 等任何剧本/角色标签！\n"
-            "2. **严格遵守各章规定视角**：\n"
-            "   - `近距第三人称`：用轻小说电影感散文写光影、空间、微表情与自由间接心理流，称呼角色用统一名字/称谓或「她」「他」；\n"
-            "   - `女主第一人称「我」`：整章沉浸在女主的「我」中，细腻写出她的感官颤栗、羞耻拉扯、心理失防，称男主用固定称谓或「他」；\n"
-            "   - `男主第一人称「我」`：整章沉浸在男主的「我」中，写出他的贴身观察、步步试探、掌控欲与呼吸压迫，称女主用固定称谓或「她」；\n"
-            "3. **像真正的小说一样自然融合**：\n"
-            "   - 每章 360–560 字，自然分成 4–6 段（段落间用 \\n\\n 分隔），节奏有呼吸感，长短句错落；\n"
-            "   - 把影片实录对白自然融入动作与心理描写之中（使用「……」中文引号，像真正的小说对话），切忌生硬罗列；\n"
-            "   - 剧情章注重氛围、留白、身份禁忌与心理暗涌；`防线动摇`与`官能炽热`章（nsfw）则让情欲描写从前文积蓄的心理张力中自然爆发——大胆而细腻地写出体温炙烤、呼吸凌乱、衣料摩擦、肌肤触碰、声息失控与理智融化的沉浸官能质感，同时扣紧人物关系与贯穿意象，绝不写成廉价流水账；\n"
-            "   - 本段首章自然承接前章余韵；若包含全书终章，必须用余韵与开篇意象形成文学闭环。\n\n"
-            "严格输出 JSON：\n"
-            f'{{"pages": [{{"idx": {pages[lo]["idx"]}, "narration": "360-560字完整小说章节正文（4-6自然段，\\n\\n分段，零标签）", '
-            '"quote": "本章最具灵魂的1句点睛台词（8-26字，无外层引号）", "frame_lines": [12, 28, 45]}]}}\n'
-            f"必须完整输出第 {lo+1}–{hi} 章全部 {seg_n} 个 idx，并从各章实录对白行号中按时间升序选 3 个错开的 frame_lines（无对白则空数组）。"
+        usr_w = (
+            f"=== 全书《小说架构圣经》（全书共 {n_ch} 章） ===\n{bible_block}\n\n"
+            f"=== 本次执笔章节详材（第 {lo+1}–{hi} 章，共 {seg_n} 章） ===\n"
+            + "\n\n".join(seg_specs)
         )
-        usr_w = f"=== 全书《小说架构圣经》 ===\n{bible_block}\n\n=== 本次执笔章节详材（第 {lo+1}–{hi} 章） ===\n" + "\n\n".join(seg_specs)
-        p_res, _, _, _ = _call_llm_json(cfg, sys_w, usr_w, mid, max_tokens=3600)
+        p_res, _, _, _ = _call_llm_json(cfg, sys_w_static, usr_w, mid, max_tokens=3600, feature="story", note=f"完整小说·第{lo+1}-{hi}章")
         return p_res if isinstance(p_res, dict) else None
 
     from concurrent.futures import ThreadPoolExecutor
@@ -3899,32 +4161,34 @@ def route_get_story(handler, query, mid_s):
 
             len_hint = "105-185字（自然分2-3段）" if style == "ultimate" else "65-145字"
 
+            sys_p_static = (
+                "你是资深影视编剧与小说作家。请以「每幕实录对白」为核心依据，将用户给出的分幕连贯改写为严格符合以下文风的视觉小说脚本。\n"
+                f"目标文风（务必特征鲜明、绝不混同其他体裁）：\n{style_spec['prompt']}\n\n"
+                "严格输出 JSON：\n"
+                '{"story_title": "仅当本段包含第1幕时输出6-16字贴合全篇剧情与文风的中文标题（不含书名号与番号），否则留空或省略", '
+                f'"pages": [{{"idx": 1, "narration": "{len_hint}严格符合目标文风的段落", '
+                '"quote": "只挑最点睛的单句原声台词（8-28字，严禁合并多句、严禁换行、不加外层引号）", "frame_lines": [12, 28, 45]}]}\n'
+                "核心要求：\n"
+                "- 必须完整输出下方给出的全部分幕（idx 与输入一一对应），不得遗漏或提前截断；\n"
+                "- **文风界限极致清晰**：严格遵守目标文风的人称、句式与节奏；\n"
+                "- **quote 只保留 1 句最点睛台词（≤28字）**：严禁合并多句或加外层引号；\n"
+                "- **严格忠实实录对白与情绪动作**：不凭空捏造未出现的地点/家具/服饰；\n"
+                "- **图文锚定**：每幕从实录对白行号中按时间升序选 3 个尽量错开的 `frame_lines: [l1, l2, l3]`（无对白则空数组）。"
+            )
+
             def _gen_chunk(ch_idx_range: tuple[int, tuple[int, int]]) -> dict | None:
                 ci, (lo, hi) = ch_idx_range
-                need_title = (ci == 0)
+                if ci > 0:
+                    time.sleep(0.5)
                 seg_n = hi - lo
                 prev_bridge = ""
                 if lo > 0:
                     prev_p = pages[lo - 1]
                     prev_bridge = f"\n前情衔接（第{lo}幕）：「{prev_p['title']}」— {str(prev_p['narration'])[:80]}\n"
-                title_schema = '"story_title": "6-16字贴合全篇剧情与文风的中文标题（不含书名号、不含番号）", ' if need_title else ""
-                sys_p = (
-                    f"你是资深影视编剧与小说作家。请以「每幕实录对白」为核心依据，将给定的这 {seg_n} 幕（全篇第 {lo+1}–{hi} 幕，共 {n_pages} 幕）连贯改写为严格符合以下文风的视觉小说脚本。\n"
-                    f"目标文风（务必特征鲜明、绝不混同其他体裁）：\n{style_spec['prompt']}\n\n"
-                    "严格输出 JSON：\n"
-                    "{" + title_schema +
-                    f'"pages": [{{"idx": {pages[lo]["idx"]}, "narration": "{len_hint}严格符合目标文风的段落", '
-                    '"quote": "只挑最点睛的单句原声台词（8-28字，严禁合并多句、严禁换行、不加外层引号）", "frame_lines": [12, 28, 45]}]}\n'
-                    "核心要求：\n"
-                    f"- 必须完整输出这 {seg_n} 幕（idx 与输入一一对应），不得遗漏或提前截断；\n"
-                    "- **文风界限极致清晰**：严格遵守目标文风的人称、句式与节奏；\n"
-                    "- **quote 只保留 1 句最点睛台词（≤28字）**：严禁合并多句或加外层引号；\n"
-                    "- **严格忠实实录对白与情绪动作**：不凭空捏造未出现的地点/家具/服饰；\n"
-                    "- **图文锚定**：每幕从实录对白行号中按时间升序选 3 个尽量错开的 `frame_lines: [l1, l2, l3]`（无对白则空数组）。"
-                )
-                usr_p = f"{head_txt}{prev_bridge}\n--- 本段分幕（第 {lo+1}–{hi} 幕 / 共 {n_pages} 幕）---\n" + "\n".join(brief_lines[lo:hi])
+                title_hint = "（本段含第 1 幕，请输出 story_title）" if ci == 0 else "（非首段，story_title 可省略）"
+                usr_p = f"{head_txt}{prev_bridge}\n--- 本段分幕（第 {lo+1}–{hi} 幕，共 {seg_n} 幕 / 全篇 {n_pages} 幕）{title_hint} ---\n" + "\n".join(brief_lines[lo:hi])
                 max_tok = 2600 if style == "ultimate" else 2200
-                p_res, _, _, _ = _call_llm_json(cfg, sys_p, usr_p, mid, max_tokens=max_tok)
+                p_res, _, _, _ = _call_llm_json(cfg, sys_p_static, usr_p, mid, max_tokens=max_tok, feature="story", note=style_spec["label"])
                 return p_res if isinstance(p_res, dict) else None
 
             from concurrent.futures import ThreadPoolExecutor
@@ -4368,4 +4632,6 @@ def install(api) -> None:
     api.route("PUT", r"/api/user/ai/config")(route_ai_config_put)
     api.route("POST", r"/api/user/ai/test")(route_ai_test)
     api.route("POST", r"/api/user/ai/models")(route_ai_models)
+    api.route("GET", r"/api/user/ai/price-hint")(route_ai_price_hint)
+    api.route("POST", r"/api/user/llm/recalculate-cost")(route_llm_recalculate_cost)
     api.route("GET", r"/api/user/llm/usage")(route_llm_usage)

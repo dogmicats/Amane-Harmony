@@ -1,6 +1,6 @@
 <div align="center">
 
-<img src="assets/hero-banner.png" alt="Amane-Harmony 3.0.0" width="100%">
+<img src="assets/hero-banner.png" alt="Amane-Harmony 3.0.1" width="100%">
 
 <br>
 
@@ -21,7 +21,7 @@
 <p>
   <a href="https://github.com/dogmicats/Amane-Harmony/wiki/%E4%BB%8E%E9%9B%B6%E5%BC%80%E5%A7%8B"><strong>从零开始（傻瓜版）</strong></a>
   &nbsp;·&nbsp;
-  <a href="https://github.com/dogmicats/Amane-Harmony/releases/latest"><strong>下载 3.0.0</strong></a>
+  <a href="https://github.com/dogmicats/Amane-Harmony/releases/latest"><strong>下载 3.0.1</strong></a>
   &nbsp;·&nbsp;
   <a href="https://github.com/dogmicats/Amane-Harmony/wiki/AI%E4%B8%8E%E8%A7%86%E8%A7%89">AI 与视觉说明</a>
   &nbsp;·&nbsp;
@@ -69,7 +69,7 @@
 熟悉 Docker 的，三步走：
 
 1. **部署旁挂服务**　在运行 Amane 的机器上 `cp deploy/.env.example .env`，填好 `AMANE_DATA` 与 `MEDIA_PATH_MAP`，再 `docker compose -f deploy/compose.example.yml up -d`。
-2. **安装客户端**　从 [Releases](https://github.com/dogmicats/Amane-Harmony/releases) 下载 `Amane-3.0.0-unsigned.hap`，用你自己的证书签名后安装，或交给 Hokit 这类侧载工具。
+2. **安装客户端**　从 [Releases](https://github.com/dogmicats/Amane-Harmony/releases) 下载 `Amane-3.0.1-unsigned.hap`，用你自己的证书签名后安装，或交给 Hokit 这类侧载工具。
 3. **连接媒体库**　「我的 → 连接设置」填 Amane 地址 `:8000`、用户服务地址 `:8770` 与 API token。
 
 详细步骤见 [部署指南](https://github.com/dogmicats/Amane-Harmony/wiki/%E5%AE%89%E8%A3%85)、[AI 与视觉说明](https://github.com/dogmicats/Amane-Harmony/wiki/AI%E4%B8%8E%E8%A7%86%E8%A7%89) 与 [签名安装](https://github.com/dogmicats/Amane-Harmony/wiki/%E5%AE%89%E8%A3%85#%E8%A3%85-app)；不想手写配置，把 [一键交办提示词](https://github.com/dogmicats/Amane-Harmony/wiki/%E5%AE%89%E8%A3%85#%E4%B8%80%E5%8F%A5%E8%AF%9D%E4%BA%A4%E7%BB%99-ai-%E5%8A%A9%E6%89%8B) 发给 AI 助手就行，它会用 `tools/agentctl.py` 带你装好并验证。
