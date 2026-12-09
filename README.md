@@ -1,36 +1,64 @@
+<div align="center">
+
+<img src="assets/hero-banner.png" alt="Amane-Harmony 3.0.0" width="100%">
+
+<br>
+
+<h1>发现下一部好片，留住每一次精彩。</h1>
+
 <p>
-  <img src="assets/hero-banner.png" alt="Amane-Harmony 3.0.0" width="100%">
+  <strong>面向 HarmonyOS NEXT 的原生 Amane 媒体库客户端</strong><br>
+  打白话搜全库 · 逛剧照画廊 · 按字幕拆剧情读小说 · 演员新作追更 · mpv 硬解播放
 </p>
 
 <p>
-  <a href="https://github.com/dogmicats/Amane-Harmony/releases"><img alt="Releases" src="https://img.shields.io/github/v/release/dogmicats/Amane-Harmony?style=flat-square&color=d95382"></a>
-  <img alt="HarmonyOS" src="https://img.shields.io/badge/HarmonyOS-native-536dfe?style=flat-square">
-  <img alt="ArkTS" src="https://img.shields.io/badge/ArkTS-client-d95382?style=flat-square">
-  <img alt="mpv" src="https://img.shields.io/badge/Player-mpv-7c3aed?style=flat-square">
-  <img alt="Python" src="https://img.shields.io/badge/Sidecar-Python-3776ab?style=flat-square">
-  <a href="LICENSE"><img alt="License" src="https://img.shields.io/github/license/dogmicats/Amane-Harmony?style=flat-square"></a>
+  <a href="https://github.com/dogmicats/Amane-Harmony/releases"><img alt="Releases" src="https://img.shields.io/github/v/release/dogmicats/Amane-Harmony?style=for-the-badge&color=d95382"></a>
+  <img alt="HarmonyOS NEXT" src="https://img.shields.io/badge/HarmonyOS_NEXT-Native-536dfe?style=for-the-badge">
+  <img alt="mpv" src="https://img.shields.io/badge/Player-mpv-7c3aed?style=for-the-badge">
+  <a href="LICENSE"><img alt="License" src="https://img.shields.io/github/license/dogmicats/Amane-Harmony?style=for-the-badge&color=4b5563"></a>
 </p>
 
 <p>
-  <strong>发现下一部好片，<br>留住每一次精彩。</strong><br>
-  想找谁就认真找，没主意就逛画廊、刷一刷；看对眼的，先翻剧情、直接播放，再留给下一次重逢。
+  <a href="docs/START.md"><strong>从零开始（傻瓜版）</strong></a>
+  &nbsp;·&nbsp;
+  <a href="https://github.com/dogmicats/Amane-Harmony/releases/latest"><strong>下载 3.0.0</strong></a>
+  &nbsp;·&nbsp;
+  <a href="docs/AI_VISION.md">AI 与视觉说明</a>
+  &nbsp;·&nbsp;
+  <a href="https://github.com/dogmicats/Amane-Harmony/wiki">功能 Wiki</a>
 </p>
 
-<p><sub>搜片 · 画廊 · 剧情小说 · 演员追更 · 字幕自动补 · 记录回看</sub></p>
+<p><sub>需自建 Amane 媒体库与旁挂服务，手机端自行签名安装 · AI 接口与视觉模型均按需开启，不配也能照常用</sub></p>
 
-<p><sub><strong>3.0.0</strong>　打白话搜全库、逛剧照画廊、按字幕拆剧情读小说，顺手追更喜欢的演员。<br>AI 接口和视觉模型都按需开启，不配也能照常用。</sub></p>
+</div>
 
-> 把自己的 Amane 媒体库带到 HarmonyOS NEXT。搜片不用记正名，看片能按幕跳、顺手补中文字幕；喜欢的演员追更、看写真和剧照，看过的评分和记录都留得住。
-
-> [!IMPORTANT]
-> **从 2.9.x 升到 3.0.0 需要重新拉一次服务端镜像**（`docker compose up -d --build` 或拉取 `ghcr.io/dogmicats/amane-user:3.0.0`），3.0 新增了 `ffmpeg` 和视觉依赖，旧容器内直接更新带不动。升完后，3.0.x 后续版本照旧在 App 里一键升级。
-> 手机端需下载安装包自行签名安装 —— 鸿蒙不允许应用商店外自动安装。
-
-> 截图取自作者自建媒体库；封面、横幅与剧照已打码，演员头像保留原样。
-
-<p><sub>面向已有 Amane 媒体库的 HarmonyOS NEXT 用户，需自建旁挂服务并自行签名安装；客户端与服务端配套到 <strong>3.0.0</strong>。<a href="docs/START.md">从零开始</a> · <a href="docs/AI_VISION.md">AI 与视觉说明</a> · <a href="../../releases">下载</a></sub></p>
+<table>
+  <tr>
+    <td width="50%" valign="top">
+      <strong>✦ 打白话搜全库</strong><br>
+      直接输「学生制服 黑丝 不要合集」，顶部词条点 <code>✕</code> 随时放宽，不用重打字。
+    </td>
+    <td width="50%" valign="top">
+      <strong>✦ 按幕看剧情，读成小说</strong><br>
+      有字幕就能拆章节、开「只看剧情」跳高能段，还能改写成带分镜的图文小说。
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top">
+      <strong>✦ 逛画廊，一片一色</strong><br>
+      按画面风格翻剧照、长按满库找相似画面；详情页背景随画面透出氛围光。
+    </td>
+    <td width="50%" valign="top">
+      <strong>✦ 演员追更，写真一键翻</strong><br>
+      关注演员自动清点新作与缺片；写真与剧照一键翻转，外语字幕还能自动中译。
+    </td>
+  </tr>
+</table>
 
 ## 快速开始
+
+> [!IMPORTANT]
+> **2.9.x 升级到 3.0.0 需重拉一次服务端镜像**（`docker compose up -d --build` 或拉取 `ghcr.io/dogmicats/amane-user:3.0.0`），以启用 3.0 新增的 `ffmpeg` 与视觉依赖；升完后 3.0.x 后续版本照旧在 App 内一键升级。手机端需下载安装包自行签名安装。
 
 **完全不懂怎么装？看 [从零开始（傻瓜版）](docs/START.md)** —— 每一步都写了「做什么 / 看到什么算成功 / 不对怎么办」。
 
@@ -51,6 +79,8 @@
 前提三条：服务端能访问 `github.com`；数据目录可写；服务端已在当前主版本镜像上。
 
 ## 有趣的功能
+
+<sub>截图取自作者自建媒体库；封面、横幅与剧照已打码，演员头像保留原样。</sub>
 
 <table>
   <tr>
