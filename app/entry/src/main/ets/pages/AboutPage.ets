@@ -338,6 +338,11 @@ struct AboutPage {
             this.Section('链接')
             Column() {
               this.LinkItem({
+                title: 'AVera',
+                desc: '在电脑或 NAS 上搭建新片库',
+                url: 'https://github.com/dogmicats/AVera'
+              }, false)
+              this.LinkItem({
                 title: 'Telegram 讨论群',
                 desc: '装不上、用着别扭、想加功能，都在这儿说',
                 url: 'https://t.me/+uYKKwB9LtjMxYTY9'

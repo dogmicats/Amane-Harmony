@@ -1,0 +1,1 @@
+# The public release profile ships unobfuscated. No extra keep rules are needed.

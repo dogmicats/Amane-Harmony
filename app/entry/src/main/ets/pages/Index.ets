@@ -687,7 +687,7 @@ struct Index {
       }
 
       TabContent() {
-        ProfileTab({ refreshKey: this.homeRefresh })
+        ProfileTab({ refreshKey: this.homeRefresh, selected: this.currentTab === this.profileIndex })
       }
       .tabBar(this.TabBarItem(this.profileIndex, '我的', $r('app.media.ic_tab_me')))
       .backgroundColor(Theme.BG)

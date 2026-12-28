@@ -6,7 +6,7 @@
  */
 export class BuildConfig {
   static readonly CHANNEL: string = 'public';
-  static readonly APP_VERSION: string = '3.0.1';
+  static readonly APP_VERSION: string = '3.0.2';
   static readonly MIN_SERVER: string = '3.0.1';
   static readonly DEFAULT_AMANE: string = '';
   static readonly DEFAULT_USER: string = '';

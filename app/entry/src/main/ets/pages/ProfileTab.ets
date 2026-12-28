@@ -10,10 +10,15 @@ import { UpdateWatch } from '../common/UpdateWatch';
 import { NavBarWatch } from '../common/NavBarWatch';
 import { fetchAiConfig } from '../common/ChaptersApi';
 import { GlassBox, PageTitle } from '../view/GlassKit';
+import { AVeraIntro } from '../view/AVeraIntro';
 import { SettingsAmbientGlow, SettingsChevron, SettingsIconTile, SettingsRowDivider } from '../view/SettingsKit';
+
+const AVERA_SEEN: string = 'profile_avera_intro_seen';
 
 @Component
 export struct ProfileTab {
+  @Prop @Watch('syncIntro') selected: boolean = false;
+  @State showIntro: boolean = false;
   @Prop @Watch('onRefresh') refreshKey: number = 0;
   /** 顶部状态栏高度（真全屏下顶栏要让出这么多，见 Index.readInsets）。 */
   @StorageProp('amaneTopInset') topInset: number = 30;
@@ -62,8 +67,19 @@ export struct ProfileTab {
   }
 
   aboutToAppear(): void {
+    this.syncIntro();
     this.appVersion = this.readVersion();
     this.load();
+  }
+
+  private syncIntro(): void {
+    this.showIntro = this.selected && Store.I.prefString(AVERA_SEEN, '') !== 'yes';
+  }
+
+  private markIntroSeen(): void {
+    if (this.selected && this.showIntro && Store.I.prefString(AVERA_SEEN, '') !== 'yes') {
+      Store.I.prefSetString(AVERA_SEEN, 'yes');
+    }
   }
 
   onRefresh(): void {
@@ -371,6 +387,18 @@ export struct ProfileTab {
 
             // 私人影院身份卡
             this.IdentityCard()
+
+            if (this.showIntro) {
+              AVeraIntro({ compact: true, onClose: () => {
+                this.markIntroSeen();
+                this.showIntro = false;
+              } })
+                .onVisibleAreaChange([0.5], (visible: boolean, ratio: number) => {
+                  if (visible && ratio >= 0.5) {
+                    this.markIntroSeen();
+                  }
+                })
+            }
 
             // 高频双磁贴（观看记录 / 稍后再看）
             Row({ space: 12 }) {

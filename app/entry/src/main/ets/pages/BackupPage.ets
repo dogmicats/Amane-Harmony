@@ -14,6 +14,8 @@ import { fileIo, picker } from '@kit.CoreFileKit';
 import { util } from '@kit.ArkTS';
 import { httpGet, httpPost } from '../common/Http';
 import { Store } from '../common/Store';
+import { AVeraIntro } from '../view/AVeraIntro';
+import { BackupCheck, checkBackup } from '../common/BackupCheck';
 import { Theme } from '../common/Theme';
 import { setPageFullScreen } from '../common/PageFullscreen';
 import { GlassGlyph, PageTitle, GlassBack} from '../view/GlassKit';
@@ -45,6 +47,7 @@ struct BackupPage {
   @State busy: boolean = false;
   @State note: string = '';
   @State detail: string = '';
+  @State checked: BackupCheck | null = null;
   /** 选好但还没灌的备份正文。 */
   @State pickedText: string = '';
   @State pickedName: string = '';
@@ -92,37 +95,94 @@ struct BackupPage {
     }
   }
 
-  /** 导出：拉 JSON → 让用户挑保存位置 → 写文件。 */
-  private async doExport(): Promise<void> {
-    if (this.busy) {
-      return;
+  private async readForCheck(uri: string): Promise<string> {
+    const file = await fileIo.open(uri, fileIo.OpenMode.READ_ONLY);
+    try {
+      const size: number = (await fileIo.stat(file.fd)).size;
+      if (size <= 0 || size > 32 * 1024 * 1024) {
+        throw new Error('size');
+      }
+      const buf = new ArrayBuffer(size);
+      const got = await fileIo.read(file.fd, buf);
+      if (got !== size || (await fileIo.stat(file.fd)).size !== size) {
+        throw new Error('partial');
+      }
+      return util.TextDecoder.create('utf-8', { fatal: true }).decodeToString(new Uint8Array(buf));
+    } finally {
+      await fileIo.close(file);
     }
+  }
+
+  // 与「导入」分开。手动检查时不把文件内容发送给服务器。
+  private async checkFile(): Promise<void> {
+    if (this.busy) { return; }
     this.busy = true;
+    this.checked = null;
     this.detail = '';
+    this.preview = null;
+    this.pickedText = '';
+    this.pickedName = '';
+    try {
+      const opts = new picker.DocumentSelectOptions();
+      opts.maxSelectNumber = 1;
+      opts.fileSuffixFilters = ['.json'];
+      const ctx = getContext(this) as common.UIAbilityContext;
+      const uris = await new picker.DocumentViewPicker(ctx).select(opts);
+      if (!uris || uris.length === 0) { return; }
+      this.detail = '正在检查备份…';
+      const text = await this.readForCheck(uris[0]);
+      this.checked = checkBackup(text);
+      this.detail = '仅核对文件内容，未导入或上传。';
+    } catch (error) {
+      this.detail = '没能读完文件。请选择已下载到本机、大小不超过 32 MB 的备份。';
+    } finally {
+      this.busy = false;
+    }
+  }
+
+  private async doExport(): Promise<void> {
+    if (this.busy) { return; }
+    this.busy = true;
+    this.checked = null;
+    this.detail = '正在读取个人记录…';
+    let failure = '未能读取个人记录。请检查服务器连接后重试。';
     try {
       const text: string = await httpGet(`${Store.I.user}/api/user/backup/export`, Store.I.token);
-      const data = JSON.parse(text) as Record<string, Object>;
+      const audit = checkBackup(text);
+      if (!audit.ok) {
+        this.checked = audit;
+        this.detail = '服务器返回的数据无法核对，未写入文件。';
+        return;
+      }
       const opts = new picker.DocumentSaveOptions();
       opts.newFileNames = [`amane-backup-${this.today()}.json`];
       const ctx = getContext(this) as common.UIAbilityContext;
-      const uris: string[] = await new picker.DocumentViewPicker(ctx).save(opts);
-      if (uris === undefined || uris.length === 0) {
-        this.toast('已取消');
-        this.busy = false;
+      failure = '无法保存备份。请换一个有可用空间的本地目录。';
+      const uris = await new picker.DocumentViewPicker(ctx).save(opts);
+      if (!uris || uris.length === 0) {
+        this.detail = '已取消';
         return;
       }
-      const file = fileIo.openSync(uris[0], fileIo.OpenMode.READ_WRITE | fileIo.OpenMode.TRUNC);
-      fileIo.writeSync(file.fd, text);
-      fileIo.closeSync(file);
-      const n: number = Number(data['count'] as number);
-      this.detail = `已导出 ${isNaN(n) ? '' : n} 条记录`;
-      this.toast('导出成功');
-    } catch (err) {
-      const e = err as BusinessError;
-      console.error(`[amane] backup export: ${e.code} ${e.message}`);
-      this.toast(`导出失败（${e.code}）`);
+      this.detail = '正在写入并核对文件…';
+      const file = await fileIo.open(uris[0], fileIo.OpenMode.READ_WRITE | fileIo.OpenMode.TRUNC);
+      try {
+        await fileIo.write(file.fd, text);
+      } finally {
+        await fileIo.close(file);
+      }
+      failure = '已写入，但未能读回核对。请保留旧备份，用「检查备份」重新检查本地文件（上限 32 MB）。';
+      const saved: string = await this.readForCheck(uris[0]);
+      if (saved !== text) {
+        this.detail = '文件和导出内容不一致。请勿用于恢复，换一个位置重新导出。';
+        return;
+      }
+      this.checked = audit;
+      this.detail = '已保存，读回的文件与导出内容一致。';
+    } catch (error) {
+      this.detail = failure;
+    } finally {
+      this.busy = false;
     }
-    this.busy = false;
   }
 
   /** 第一步：选文件 → 读文本 → dry_run 预览（不写库）。 */
@@ -131,6 +191,7 @@ struct BackupPage {
       return;
     }
     this.busy = true;
+    this.checked = null;
     this.preview = null;
     this.detail = '';
     try {
@@ -191,6 +252,7 @@ struct BackupPage {
       this.toast('至少选一类');
       return;
     }
+    this.checked = null;
     this.busy = true;
     try {
       const resp: string = await httpPost(
@@ -238,6 +300,7 @@ struct BackupPage {
     if (this.busy) {
       return;
     }
+    this.checked = null;
     this.busy = true;
     try {
       const resp: string = await httpPost(
@@ -433,9 +496,30 @@ struct BackupPage {
             .padding({ left: Theme.PAGE_PAD, right: Theme.PAGE_PAD })
 
           Column({ space: 10 }) {
-            this.Entry('导出备份', '收藏、评分、历史、稍后再看、清单 + 内容快照，存成一个 JSON 文件',
+            if (this.checked !== null) {
+              Column({ space: 5 }) {
+                Text(this.checked.title)
+                  .fontSize(15)
+                  .fontWeight(FontWeight.Medium)
+                  .fontColor(this.checked.ok ? Theme.ACCENT_INK : Theme.DANGER)
+                Text(this.checked.detail)
+                  .fontSize(13)
+                  .fontColor(Theme.TEXT_DIM)
+                  .lineHeight(20)
+              }
+              .alignItems(HorizontalAlign.Start)
+              .width('100%')
+              .padding(14)
+              .borderRadius(16)
+              .backgroundColor(Theme.CARD)
+            }
+            this.Entry('导出备份', '保存收藏、评分、观看记录、稍后再看和清单，写完再读回来核对。',
               '导出', () => {
                 this.doExport();
+              })
+            this.Entry('检查备份', '核对文件里的五类记录。只在本机检查，不上传、不导入。',
+              '检查', () => {
+                this.checkFile();
               })
             this.Entry('导入备份', '先预览再导入，可只导其中几类；导入前会自动留一份快照',
               '选文件', () => {
@@ -445,8 +529,9 @@ struct BackupPage {
           .width('100%')
           .padding({ left: Theme.PAGE_PAD, right: Theme.PAGE_PAD })
 
-          Column() {
+          Column({ space: 12 }) {
             this.PreviewCard()
+            AVeraIntro()
           }
           .width('100%')
           .padding({ left: Theme.PAGE_PAD, right: Theme.PAGE_PAD })

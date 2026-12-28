@@ -15,7 +15,8 @@ interface AboutRow {
 const ROWS: AboutRow[] = [
   { icon: $r('sys.symbol.info_circle'), title: '关于 Amane', desc: '版本、运行环境与项目信息', url: 'pages/AboutPage' },
   { icon: $r('sys.symbol.arrow_clockwise'), title: '检查更新', desc: '检测客户端与服务端新版本', url: 'pages/UpdatePage' },
-  { icon: $r('sys.symbol.doc_text'), title: '更新日志', desc: '各版本更新记录', url: 'pages/ChangelogPage' }
+  { icon: $r('sys.symbol.doc_text'), title: '更新日志', desc: '各版本更新记录', url: 'pages/ChangelogPage' },
+  { icon: $r('sys.symbol.square_grid_2x2'), title: '从 Amane 到 AVera', desc: '看演示、检查备份和了解搬家步骤', url: 'pages/BackupPage' }
 ];
 
 @Entry
