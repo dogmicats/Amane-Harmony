@@ -24,6 +24,8 @@ class BackupMixin(object):
         这样导入端即使找不到对应条目，也知道导的是什么。
         """
         with user_db() as conn:
+            # sqlite3 的 SELECT 默认不会开启事务。让播放进度和清单等五项来自同一时刻。
+            conn.execute("BEGIN")
             favs = {r["metadata_id"]: r["created_at"] for r in conn.execute(
                 "SELECT metadata_id, created_at FROM favorites")}
             hist = {r["metadata_id"]: dict(r) for r in conn.execute(
@@ -37,19 +39,23 @@ class BackupMixin(object):
                     "SELECT c.name AS name, i.metadata_id AS mid FROM collection_items i "
                     "JOIN collections c ON c.id = i.collection_id ORDER BY c.name"):
                 colls.setdefault(r["mid"], []).append(r["name"])
-        ids = set(favs) | set(hist) | set(later) | set(rates) | set(colls)
+        ids = sorted(set(favs) | set(hist) | set(later) | set(rates) | set(colls))
         snap: dict[int, dict] = {}
         if ids:
-            ph = ",".join("?" * len(ids))
             with amane_db() as conn:
-                for r in conn.execute(
-                        f"SELECT id, number, title, studio FROM metadata WHERE id IN ({ph})",
-                        tuple(ids)):
-                    snap[int(r["id"])] = {"number": str(r["number"] or ""),
-                                          "title": str(r["title"] or ""),
-                                          "studio": str(r["studio"] or "")}
+                # 大库不能把全部 ID 塞进一条 SQL，且分批读的条目应来自同一份主库快照。
+                conn.execute("BEGIN")
+                for start in range(0, len(ids), 500):
+                    batch = ids[start:start + 500]
+                    ph = ",".join("?" * len(batch))
+                    for r in conn.execute(
+                            f"SELECT id, number, title, studio FROM metadata WHERE id IN ({ph})",
+                            batch):
+                        snap[int(r["id"])] = {"number": str(r["number"] or ""),
+                                              "title": str(r["title"] or ""),
+                                              "studio": str(r["studio"] or "")}
         items = []
-        for mid in sorted(ids):
+        for mid in ids:
             s = snap.get(mid, {})
             h = hist.get(mid)
             items.append({
