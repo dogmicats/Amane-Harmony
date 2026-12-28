@@ -32,6 +32,14 @@
 
 </div>
 
+> **从 Amane-Harmony 到 [AVera](https://github.com/dogmicats/AVera)**
+>
+> 这次，我们把片库也做了。AVera 可以独立运行在电脑或 NAS 上。同一部片的 1080p 和 4K 共用一张海报，收藏和评分跟着作品走，两个版本分开记进度。
+>
+> 你挑过的封面、建好的片单也能带过去。先备份旧库，再到 AVera 的「数据搬家」里选「Amane-Harmony」，挑几部试迁。原来的 App 可以照常用。
+>
+> [看 30 秒实机演示](https://dogmicats.github.io/AVera/assets/avera-30s.mp4) · [看看怎么搬家](https://dogmicats.github.io/AVera/features.html#migration)
+
 <table>
   <tr>
     <td width="50%" valign="top">
