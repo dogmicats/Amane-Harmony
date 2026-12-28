@@ -1,18 +1,18 @@
 {
-  "published_at": "2026-12-09T12:03+08:00",
+  "published_at": "2026-12-28T13:57+08:00",
   "channel": "public",
-  "release": "v3.0.1",
+  "release": "v3.0.2",
   "client": {
-    "version": "3.0.1",
-    "code": 3000100,
-    "url": "https://github.com/dogmicats/Amane-Harmony/releases/download/v3.0.1/Amane-3.0.1-unsigned.hap",
-    "size": 51746440,
-    "sha256": "7d51ed67184ac7bfaa3a3b3aa96cd1b4fef4591069b585ec41a49414b1ce6112",
-    "notes": "AI 费用全功能实时人民币账本与 DeepSeek V4 峰谷计价、缓存命中与纯拟声折叠降本、后台回填闲时 5 折可选调度、智能搜索个性推荐直搜、全库字幕独立自动补齐。"
+    "version": "3.0.2",
+    "code": 3000200,
+    "url": "https://github.com/dogmicats/Amane-Harmony/releases/download/v3.0.2/Amane-3.0.2-unsigned.hap",
+    "size": 43390122,
+    "sha256": "d457e33e0bcd44b19e6db8e8822bfcbf403312d2e353252dfeb034ec48cccb13",
+    "notes": "备份现在能在手机上核对了。我们也把片库做成了 AVera，挑好的封面和片单都能带过去。更新手机端后，到「我的 → 关于 → 从 Amane 到 AVera」看演示，或在 GitHub 搜 dogmicats/AVera。原来的 Amane 可以照常用。"
   },
   "server": {
-    "version": "3.0.1",
-    "notes": "服务端代码版本 3.0.1；升级步骤见 App 内「怎么升级服务端」",
+    "version": "3.0.2",
+    "notes": "服务端代码版本 3.0.2；升级步骤见 App 内「怎么升级服务端」",
     "howto": "在跑服务的那台机器上操作（不是手机上）：\n1. 备份：cp -r data data.bak-$(date +%Y%m%d)\n2. 到仓库目录：git pull\n3. 重建：docker compose -f deploy/compose.example.yml up -d --build\n   （当初把 compose 改成 image: 的，先把 tag 改成新版本号，再 docker compose pull && up -d）\n4. 回本页点「重新检查」，服务端那行会变成新版本号\n想退回上一版：把 data.bak-<日期> 换回 data，再做一次第 3 步"
   }
 }
